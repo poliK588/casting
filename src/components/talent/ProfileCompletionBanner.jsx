@@ -1,18 +1,31 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 
-const buildChecks = (user, mediaCount) => [
-  { key: 'photo',     weight: 20, pass: !!user.heroImg },
-  { key: 'media',     weight: 20, pass: mediaCount > 0 },
-  { key: 'birthdate', weight: 10, pass: !!user._raw?.birth_date },
-  { key: 'height',    weight: 10, pass: user.height_ft != null && user.height_in != null },
-  { key: 'weight',    weight: 5,  pass: user.weight_lbs != null },
-  { key: 'skills',    weight: 10, pass: user.skills?.length > 0 },
-  { key: 'languages', weight: 10, pass: user.languages?.length > 0 },
-  { key: 'location',  weight: 5,  pass: !!(user._raw?.city || user._raw?.province) },
-  { key: 'union',     weight: 5,  pass: !!user.union_status },
-  { key: 'bio',       weight: 5,  pass: !!user._raw?.description },
-];
+const toFiniteNumber = (val) => {
+  if (val == null || typeof val === 'boolean') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+};
+
+const buildChecks = (user, mediaCount) => {
+  const heightFt = toFiniteNumber(user.height_ft);
+  const heightIn = toFiniteNumber(user.height_in);
+  const weightLbs = toFiniteNumber(user.weight_lbs);
+
+  return [
+    { key: 'photo',     weight: 20, pass: !!user.heroImg },
+    { key: 'media',     weight: 20, pass: mediaCount > 0 },
+    { key: 'birthdate', weight: 10, pass: !!user._raw?.birth_date },
+    { key: 'height',    weight: 10, pass: heightFt !== null && heightFt > 0 && heightIn !== null && heightIn >= 0 && heightIn <= 11 },
+    { key: 'weight',    weight: 5,  pass: weightLbs !== null && weightLbs > 0 },
+    { key: 'skills',    weight: 10, pass: user.skills?.length > 0 },
+    { key: 'languages', weight: 10, pass: user.languages?.length > 0 },
+    { key: 'location',  weight: 5,  pass: !!(user._raw?.city || user._raw?.province) },
+    { key: 'union',     weight: 5,  pass: !!user.union_status },
+    { key: 'bio',       weight: 5,  pass: typeof user._raw?.description === 'string' && user._raw.description.trim().length > 0 },
+  ];
+};
 
 const CTA_LABELS = {
   birthdate: 'Add birth date',

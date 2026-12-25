@@ -30,7 +30,7 @@ export default function SearchableMultiSelect({
   options = [],
   selectedIds = [],
   onChange,
-  placeholder = 'Select options...',
+  placeholder = 'Select options...', id,
   label
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -41,7 +41,11 @@ export default function SearchableMultiSelect({
     open: isOpen,
     onOpenChange: (open) => {
       setIsOpen(open);
-      if (!open) setSearchTerm('');
+      if (open) {
+        requestAnimationFrame(() => inputRef.current?.focus());
+      } else {
+        setSearchTerm('');
+      }
     },
     placement: 'bottom-start',
     middleware: [
@@ -69,10 +73,13 @@ export default function SearchableMultiSelect({
   );
 
   const filteredOptions = useMemo(
-    () => options.filter(opt =>
-      opt.label.toLowerCase().includes(searchTerm.toLowerCase()) &&
-      !selectedIds.includes(opt.value)
-    ),
+    () => {
+      const normalizedSearch = searchTerm.trim().toLowerCase();
+      return options.filter(opt =>
+        opt.label.toLowerCase().includes(normalizedSearch) &&
+        !selectedIds.includes(opt.value)
+      );
+    },
     [options, selectedIds, searchTerm]
   );
 
@@ -83,12 +90,6 @@ export default function SearchableMultiSelect({
     onChange(newSelected);
   };
 
-  const handleTriggerClick = () => {
-    setIsOpen(true);
-    // Focus search input after portal renders
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
-
   return (
     <div className="flex flex-col gap-1.5 w-full">
       {label && (
@@ -97,9 +98,8 @@ export default function SearchableMultiSelect({
 
       {/* ── Trigger Area ── */}
       <div
-        ref={refs.setReference}
+        ref={refs.setReference} id={id}
         {...getReferenceProps()}
-        onClick={handleTriggerClick}
         className={`
           min-h-[42px] w-full px-3 py-2 flex flex-wrap items-center gap-2 cursor-pointer rounded-xl
           bg-black/20 border transition-all duration-200

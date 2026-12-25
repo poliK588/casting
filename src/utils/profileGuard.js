@@ -5,11 +5,11 @@
 const INT_FIELDS = new Set([
   'age', 'height_ft', 'height_in', 'weight_lbs',
   'waist_size_in', 'neck_size_in', 'sleeve_size_in', 'inseam_size_in',
-  'credits', 'rate', 'submitted'
+  'rate'
 ]);
 
 // ── Float columns ──
-const FLOAT_FIELDS = new Set(['rating']);
+const FLOAT_FIELDS = new Set([]);
 
 // ── Boolean columns in the 'profiles' table ──
 const BOOL_FIELDS = new Set([
@@ -19,15 +19,15 @@ const BOOL_FIELDS = new Set([
 // ── Verified Writable Columns (Whitelist) ──
 const PROFILE_WRITE_FIELDS = new Set([
   'auth_id', 'name', 'age', 'gender', 'location', 'union_status', 'status',
-  'rating', 'credits', 'rate', 'recent_credit', 'image_url', 'first_name',
+  'rate', 'recent_credit', 'image_url', 'first_name',
   'last_name', 'birth_date', 'age_range', 'height_ft', 'height_in',
   'weight_lbs', 'shoe_size', 'shirt_size', 'pant_size', 'waist_size_in',
   'neck_size_in', 'sleeve_size_in', 'inseam_size_in', 'hat_size',
   'hair_color', 'hair_length', 'physical_disability', 'union_number',
   'description', 'city', 'province', 'experience_driving',
-  'experience_bartending', 'experience_serving', 'submitted',
+  'experience_bartending', 'experience_serving',
   'agent_name', 'contact_email', 'contact_phone', 'social_links', 'media',
-  'verification_status', 'eye_color'
+  'eye_color'
 ]);
 
 export const profileGuard = {
@@ -128,9 +128,10 @@ export const profileGuard = {
    * 3. JUNCTION HELPER — extract relation IDs from form state
    */
   getRelationIds(raw, key) {
-    const val = raw[key];
+    const val = raw?.[key];
     if (!val) return [];
-    return Array.isArray(val) ? val : [val];
+    const ids = Array.isArray(val) ? val : [val];
+    return Array.from(new Set(ids));
   },
 
   /**

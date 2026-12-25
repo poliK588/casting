@@ -43,8 +43,8 @@ const Field = ({ label, error, children }) => (
   </div>
 );
 
-const Block = ({ title, icon, children }) => (
-  <div className="glass-panel !rounded-[14px] p-6 lift mb-5">
+const Block = ({ id, title, icon, children }) => (
+  <div id={id} className="glass-panel !rounded-[14px] p-6 lift mb-5">
     <h3 className="text-sm font-semibold text-white tracking-wide border-b border-white/10 pb-4 mb-6 flex items-center gap-2.5">
       {icon && <div className="w-8 h-8 bg-white/10 rounded-[10px] flex items-center justify-center"><Icon name={icon} size={15} color="#818cf8" /></div>}
       {title}
@@ -138,6 +138,7 @@ export default function TalentProfileForm({
   // ── Vehicle Photo local state ──
   const [uploadingVehiclePhotoId, setUploadingVehiclePhotoId] = useState(null);
   const [vehiclePhotoError, setVehiclePhotoError] = useState('');
+  const heightGroupRef = useRef(null);
 
   useEffect(() => {
     if (initialData && Object.keys(initialData).length > 0) {
@@ -171,6 +172,27 @@ export default function TalentProfileForm({
   const handleChange = (e) => {
     set(e.target.name, e.target.value);
     setIsDirty(true);
+  };
+
+  // ── Height input UX helpers (user-interaction only) ──
+  const isBlankHeight = (v) => v === '' || v === null || v === undefined || String(v).trim() === '';
+  const isValidPositiveHeightFt = (v) => {
+    if (isBlankHeight(v)) return false;
+    const str = String(v).trim();
+    return /^\d+$/.test(str) && Number.isSafeInteger(Number(str)) && Number(str) >= 1;
+  };
+
+  const handleHeightGroupBlur = (e) => {
+    if (heightGroupRef.current && heightGroupRef.current.contains(e.relatedTarget)) {
+      return;
+    }
+    setForm((prev) => {
+      if (isValidPositiveHeightFt(prev.height_ft) && isBlankHeight(prev.height_in)) {
+        setIsDirty(true);
+        return { ...prev, height_in: 0 };
+      }
+      return prev;
+    });
   };
 
   // ── Discard changes ──
@@ -633,6 +655,7 @@ export default function TalentProfileForm({
       if (item.is_primary && profileId) {
         const { data: remaining } = await supabase.from('media')
           .select('*').eq('profile_id', profileId).eq('media_context', 'profile')
+          .eq('type', 'image').is('deleted_at', null).eq('status', 'ready')
           .order('display_order', { ascending: true }).limit(1);
 
         if (remaining?.length) {
@@ -675,30 +698,70 @@ export default function TalentProfileForm({
     }
   };
 
-  const validate = () => {
+  const validate = (targetForm = form) => {
     const e = {};
     const latinOnly = /^[a-zA-Z\s\-']+$/;
-    if (!form.first_name?.trim()) e.first_name = 'First name required';
-    else if (!latinOnly.test(form.first_name)) e.first_name = 'Latin characters only (A-Z, spaces, hyphens)';
-    if (!form.last_name?.trim()) e.last_name = 'Last name required';
-    else if (!latinOnly.test(form.last_name)) e.last_name = 'Latin characters only (A-Z, spaces, hyphens)';
-    if (!form.birth_date) e.birth_date = 'Date of birth required';
+    if (!targetForm.first_name?.trim()) e.first_name = 'First name required';
+    else if (!latinOnly.test(targetForm.first_name)) e.first_name = 'Latin characters only (A-Z, spaces, hyphens)';
+    if (!targetForm.last_name?.trim()) e.last_name = 'Last name required';
+    else if (!latinOnly.test(targetForm.last_name)) e.last_name = 'Latin characters only (A-Z, spaces, hyphens)';
+    if (!targetForm.birth_date) e.birth_date = 'Date of birth required';
     if (!priv.phone?.trim()) e.phone = 'Phone number required';
+
+    const checkInt = (val, { min, max, label }) => {
+      if (val === '' || val === null || val === undefined) return null;
+      const str = String(val).trim();
+      if (str === '') return null;
+      if (!/^-?\d+$/.test(str)) return `${label} must be a whole number`;
+      const n = Number(str);
+      if (!Number.isSafeInteger(n)) return `${label} must be a valid whole number`;
+      if (max !== undefined && (n < min || n > max)) {
+        return `${label} must be a whole number between ${min} and ${max}`;
+      }
+      if (n < min) return `${label} must be a whole number of at least ${min}`;
+      return null;
+    };
+
+    const numericRules = [
+      ['height_ft', { min: 1, label: 'Height (ft)' }],
+      ['height_in', { min: 0, max: 11, label: 'Height (in)' }],
+      ['weight_lbs', { min: 1, label: 'Weight (lbs)' }],
+      ['waist_size_in', { min: 1, label: 'Waist (in)' }],
+      ['neck_size_in', { min: 1, label: 'Neck (in)' }],
+      ['sleeve_size_in', { min: 1, label: 'Sleeve (in)' }],
+      ['inseam_size_in', { min: 1, label: 'Inseam (in)' }],
+    ];
+    for (const [key, rule] of numericRules) {
+      const msg = checkInt(targetForm[key], rule);
+      if (msg) e[key] = msg;
+    }
+
+    if (!e.height_ft && isBlankHeight(targetForm.height_ft) && !isBlankHeight(targetForm.height_in)) {
+      e.height_ft = 'Please enter feet.';
+    }
+
     return e;
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (uploading) return;
-    const errs = validate();
+    const formToSubmit =
+      isValidPositiveHeightFt(form.height_ft) && isBlankHeight(form.height_in)
+        ? { ...form, height_in: 0 }
+        : form;
+    const errs = validate(formToSubmit);
     if (Object.keys(errs).length) { setValidationErrors(errs); return; }
     setValidationErrors({});
+    if (formToSubmit !== form) {
+      setForm(formToSubmit);
+    }
     try {
-      await onSubmit(form, priv);
+      await onSubmit(formToSubmit, priv);
       await refreshProfile();
       setIsSaved(true);
       setIsDirty(false);
-      setInitialSnapshot({ ...form });
+      setInitialSnapshot({ ...formToSubmit });
       setTimeout(() => setIsSaved(false), 3000);
     } catch (err) {
       // parent handles
@@ -712,7 +775,7 @@ export default function TalentProfileForm({
         {errorMsg && <div className="p-4 mb-4 bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold rounded-xl mx-1">{errorMsg}</div>}
 
         {/* ── Block 0: Media Gallery ── */}
-        <Block title="Media Gallery" icon="grid">
+        <Block id="section-media" title="Media Gallery" icon="grid">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
             {/* Existing media items */}
             {(mediaItems || []).map((item) => (
@@ -802,14 +865,14 @@ export default function TalentProfileForm({
             </Field>
             <PortalSelect label="Gender" value={form.gender} onChange={v => set('gender', v)} options={TALENT_OPTIONS.GENDER} />
             <Field label={<>Date of Birth <span className="text-red-400">*</span></>} error={validationErrors.birth_date}>
-              <input required name="birth_date" type="date" className={inputCls(validationErrors.birth_date)} value={form.birth_date || ''} onChange={handleChange} />
+              <input required id="field-birth_date" name="birth_date" type="date" className={inputCls(validationErrors.birth_date)} value={form.birth_date || ''} onChange={handleChange} />
             </Field>
             <Field label="Age Range (auto)">
               <div className={`${inputCls()} flex items-center bg-white/5 cursor-not-allowed text-slate-400`}>
                 {form.age_range || '—'}
               </div>
             </Field>
-            <PortalSelect label="Union Status" value={form.union_status} onChange={v => set('union_status', v)} options={TALENT_OPTIONS.UNION} />
+            <PortalSelect id="field-union_status" label="Union Status" value={form.union_status} onChange={v => set('union_status', v)} options={TALENT_OPTIONS.UNION} />
             <Field label="Union Number">
               <input name="union_number" className={inputCls()} placeholder="Optional..." value={form.union_number || ''} onChange={handleChange} />
             </Field>
@@ -822,14 +885,17 @@ export default function TalentProfileForm({
         {/* ── Block 2: Appearance & Ethnicity ── */}
         <Block title="Appearance & Ethnicity" icon="user">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
-            <Field label="Height (ft)">
-              <input name="height_ft" className={inputCls()} type="number" min="0" placeholder="ft" value={form.height_ft || ''} onChange={handleChange} />
-            </Field>
-            <Field label="Height (in)">
-              <input name="height_in" className={inputCls()} type="number" min="0" max="11" placeholder="in" value={form.height_in || ''} onChange={handleChange} />
-            </Field>
-            <Field label="Weight (lbs)">
-              <input name="weight_lbs" className={inputCls()} type="number" min="0" placeholder="lbs" value={form.weight_lbs || ''} onChange={handleChange} />
+            <div ref={heightGroupRef} onBlur={handleHeightGroupBlur} className="col-span-2 grid grid-cols-2 gap-5">
+              <Field label="Height (ft)" error={validationErrors.height_ft}>
+                <input id="field-height_ft" name="height_ft" className={inputCls(validationErrors.height_ft)} type="number" min="1" placeholder="ft" value={form.height_ft ?? ''} onChange={handleChange} />
+              </Field>
+              <Field label="Height (in)" error={validationErrors.height_in}>
+                <input name="height_in" className={inputCls(validationErrors.height_in)} type="number" min="0" max="11" placeholder="in" value={form.height_in ?? ''} onChange={handleChange} />
+              </Field>
+              <p className="col-span-2 -mt-3 text-xs text-slate-500">Leave inches blank if your height is an exact number of feet.</p>
+            </div>
+            <Field label="Weight (lbs)" error={validationErrors.weight_lbs}>
+              <input id="field-weight_lbs" name="weight_lbs" className={inputCls(validationErrors.weight_lbs)} type="number" min="1" placeholder="lbs" value={form.weight_lbs ?? ''} onChange={handleChange} />
             </Field>
             <PortalSelect label="Hair Color" value={form.hair_color} onChange={v => set('hair_color', v)} options={TALENT_OPTIONS.HAIR_COLOR} />
             <PortalSelect label="Hair Length" value={form.hair_length} onChange={v => set('hair_length', v)} options={TALENT_OPTIONS.HAIR_LENGTH} />
@@ -850,17 +916,17 @@ export default function TalentProfileForm({
             <PortalSelect label="Shirt Size" value={form.shirt_size} onChange={v => set('shirt_size', v)} options={TALENT_OPTIONS.SHIRT_SIZE} />
             <PortalSelect label="Pant Size" value={form.pant_size} onChange={v => set('pant_size', v)} options={TALENT_OPTIONS.PANT_SIZE} />
             <PortalSelect label="Hat Size" value={form.hat_size} onChange={v => set('hat_size', v)} options={TALENT_OPTIONS.HAT_SIZE} />
-            <Field label="Waist (in)">
-              <input name="waist_size_in" className={inputCls()} type="number" min="0" placeholder="e.g. 32" value={form.waist_size_in || ''} onChange={handleChange} />
+            <Field label="Waist (in)" error={validationErrors.waist_size_in}>
+              <input name="waist_size_in" className={inputCls(validationErrors.waist_size_in)} type="number" min="1" placeholder="e.g. 32" value={form.waist_size_in ?? ''} onChange={handleChange} />
             </Field>
-            <Field label="Neck (in)">
-              <input name="neck_size_in" className={inputCls()} type="number" min="0" placeholder="e.g. 15" value={form.neck_size_in || ''} onChange={handleChange} />
+            <Field label="Neck (in)" error={validationErrors.neck_size_in}>
+              <input name="neck_size_in" className={inputCls(validationErrors.neck_size_in)} type="number" min="1" placeholder="e.g. 15" value={form.neck_size_in ?? ''} onChange={handleChange} />
             </Field>
-            <Field label="Sleeve (in)">
-              <input name="sleeve_size_in" className={inputCls()} type="number" min="0" placeholder="e.g. 34" value={form.sleeve_size_in || ''} onChange={handleChange} />
+            <Field label="Sleeve (in)" error={validationErrors.sleeve_size_in}>
+              <input name="sleeve_size_in" className={inputCls(validationErrors.sleeve_size_in)} type="number" min="1" placeholder="e.g. 34" value={form.sleeve_size_in ?? ''} onChange={handleChange} />
             </Field>
-            <Field label="Inseam (in)">
-              <input name="inseam_size_in" className={inputCls()} type="number" min="0" placeholder="e.g. 30" value={form.inseam_size_in || ''} onChange={handleChange} />
+            <Field label="Inseam (in)" error={validationErrors.inseam_size_in}>
+              <input name="inseam_size_in" className={inputCls(validationErrors.inseam_size_in)} type="number" min="1" placeholder="e.g. 30" value={form.inseam_size_in ?? ''} onChange={handleChange} />
             </Field>
           </div>
         </Block>
@@ -868,7 +934,7 @@ export default function TalentProfileForm({
         {/* ── Block 4: Professional & Location ── */}
         <Block title="Professional & Location" icon="folder">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <PortalSelect label="City" value={form.city} onChange={v => set('city', v)} options={CITY_OPTIONS} placeholder="Select your city" />
+            <PortalSelect id="field-city" label="City" value={form.city} onChange={v => set('city', v)} options={CITY_OPTIONS} placeholder="Select your city" />
             <PortalSelect label="Province" value={form.province} onChange={v => set('province', v)} options={TALENT_OPTIONS.PROVINCES} />
             <Field label="Contact Email">
               <input name="contact_email" type="email" className={inputCls()} placeholder="email@example.com" value={form.contact_email || ''} onChange={handleChange} />
@@ -887,7 +953,7 @@ export default function TalentProfileForm({
           </div>
           <div className="mt-5">
             <Field label="Description / Bio">
-              <textarea name="description" rows={4} className={`${inputCls()} h-auto py-3 resize-none`} placeholder="Summarize your experience and professional highlights..." value={form.description || ''} onChange={handleChange} />
+              <textarea id="field-description" name="description" rows={4} className={`${inputCls()} h-auto py-3 resize-none`} placeholder="Summarize your experience and professional highlights..." value={form.description || ''} onChange={handleChange} />
             </Field>
           </div>
         </Block>
@@ -1088,7 +1154,7 @@ export default function TalentProfileForm({
             <div className="relative z-[100]">
               <label className="text-xs font-bold text-white/40 uppercase tracking-wider mb-1.5 block">Skills</label>
               <SearchableMultiSelect
-                options={skillOptions}
+                id="field-skills" options={skillOptions}
                 selectedIds={form.skills || []}
                 onChange={v => set('skills', v)}
                 placeholder="Select skills..."
@@ -1097,7 +1163,7 @@ export default function TalentProfileForm({
             <div className="relative z-[90]">
               <label className="text-xs font-bold text-white/40 uppercase tracking-wider mb-1.5 block">Languages</label>
               <SearchableMultiSelect
-                options={langOptions}
+                id="field-languages" options={langOptions}
                 selectedIds={form.languages || []}
                 onChange={v => set('languages', v)}
                 placeholder="Select languages..."

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v2.0';
+const CACHE_VERSION = 'v2.1';
 const isDev = import.meta.env.DEV || process.env.NODE_ENV === 'development';
 let lastLogTime = 0;
 
@@ -44,6 +44,39 @@ const safeDate = (val) => {
   return DATE_REGEX.test(trimmed) ? trimmed : null;
 };
 
+// ── Vehicle filter helpers ──
+// Matches talent_vehicles.year CHECK (year >= 1900 AND year <= 2100)
+export const VEHICLE_YEAR_MIN = 1900;
+export const VEHICLE_YEAR_MAX = 2100;
+
+// Any = null, Yes = true, No = false (never strings)
+const toTriState = (v) => (v === true || v === false ? v : null);
+
+const toVehicleYear = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? Math.trunc(v) : toInt(v, null);
+  return Number.isInteger(n) && n >= VEHICLE_YEAR_MIN && n <= VEHICLE_YEAR_MAX ? n : null;
+};
+
+export const normalizeVehicle = (vehicle) => {
+  const v = vehicle || {};
+  let yearMin = toVehicleYear(v.year_min);
+  let yearMax = toVehicleYear(v.year_max);
+  if (yearMin !== null && yearMax !== null && yearMin > yearMax) {
+    [yearMin, yearMax] = [yearMax, yearMin];
+  }
+  return {
+    has_vehicle: toTriState(v.has_vehicle),
+    model: typeof v.model === 'string' ? v.model : '',
+    year_min: yearMin,
+    year_max: yearMax,
+    has_photo: toTriState(v.has_photo),
+  };
+};
+
+const triStateToUrl = (v) => (v === true ? 'yes' : v === false ? 'no' : null);
+const triStateFromUrl = (v) => (v === 'yes' ? true : v === 'no' ? false : null);
+
 export const FACET_SCHEMA = {
   gender: { type: 'string', rpc: 'p_gender', url: 'gender' },
   hair_color: { type: 'string', rpc: 'p_hair_color', url: 'hair_c' },
@@ -61,6 +94,8 @@ export const FACET_SCHEMA = {
   skills: { type: 'uuid', rpc: 'p_skills', url: 'skills' },
   languages: { type: 'uuid', rpc: 'p_languages', url: 'langs' },
   ethnicities: { type: 'uuid', rpc: 'p_ethnicities', url: 'eth' },
+  vehicle_make: { type: 'string', rpc: 'p_vehicle_make', url: 'v_make' },
+  vehicle_color: { type: 'string', rpc: 'p_vehicle_color', url: 'v_color' },
 };
 
 export const DEFAULT_STATE = {
@@ -72,6 +107,7 @@ export const DEFAULT_STATE = {
   },
   dates: { exact: null, from: null, to: null, window_days: 7 },
   facets: Object.keys(FACET_SCHEMA).reduce((acc, key) => ({ ...acc, [key]: [] }), {}),
+  vehicle: { has_vehicle: null, model: '', year_min: null, year_max: null, has_photo: null },
   pagination: { limit: 50, offset: 0 },
 };
 
@@ -93,6 +129,7 @@ export const normalizeState = (state) => {
         : DEFAULT_STATE.dates.window_days,
     },
     facets: {},
+    vehicle: normalizeVehicle(s.vehicle),
     pagination: {
       limit: toInt(s.pagination?.limit, DEFAULT_STATE.pagination.limit),
       offset: toInt(s.pagination?.offset, DEFAULT_STATE.pagination.offset),
@@ -152,7 +189,7 @@ const runSchemaDiagnostics = (state, compiledParams) => {
 
 export function compileSearchParams(state, { mode = 'public' } = {}) {
   const safeState = normalizeState(state);
-  const { search, range, facets, dates, pagination } = safeState;
+  const { search, range, facets, dates, pagination, vehicle } = safeState;
 
   // ── Availability: map UI labels → RPC values (do NOT mutate safeState) ──
   const rawAvailability = facets.availability || [];
@@ -195,6 +232,13 @@ export function compileSearchParams(state, { mode = 'public' } = {}) {
     p_limit: Math.min(pagination.limit + 1, 200),
     p_offset: pagination.offset,
     p_availability: mappedAvailability.length > 0 ? mappedAvailability : null,
+    // ── Vehicle (null = Any / not set) ──
+    p_has_vehicle: vehicle.has_vehicle,
+    p_vehicle_model: vehicle.model.trim() ? vehicle.model.trim() : null,
+    p_vehicle_year_min: vehicle.year_min,
+    p_vehicle_year_max: vehicle.year_max,
+    p_has_vehicle_photo: vehicle.has_photo,
+    // p_vehicle_make / p_vehicle_color are compiled from FACET_SCHEMA below
   };
 
   // ── Facets: pass validated arrays directly (UUIDs preserved) ──
@@ -213,7 +257,7 @@ export function compileSearchParams(state, { mode = 'public' } = {}) {
 export function stateToUrl(state) {
   const params = new URLSearchParams();
   const safeState = normalizeState(state);
-  const { search, range, dates, facets } = safeState;
+  const { search, range, dates, facets, vehicle } = safeState;
 
   if (search.length >= 2) params.set('q', search.trim());
 
@@ -240,6 +284,15 @@ export function stateToUrl(state) {
       params.set(config.url, arr.map(encodeURIComponent).join(','));
     }
   });
+
+  // Vehicle URL params
+  const hasVehicleUrl = triStateToUrl(vehicle.has_vehicle);
+  if (hasVehicleUrl) params.set('v_has', hasVehicleUrl);
+  if (vehicle.model.trim()) params.set('v_model', vehicle.model.trim());
+  if (vehicle.year_min !== null) params.set('v_ymin', String(vehicle.year_min));
+  if (vehicle.year_max !== null) params.set('v_ymax', String(vehicle.year_max));
+  const hasPhotoUrl = triStateToUrl(vehicle.has_photo);
+  if (hasPhotoUrl) params.set('v_photo', hasPhotoUrl);
 
   const str = params.toString();
   return str ? `?${str}` : '';
@@ -278,6 +331,15 @@ export function urlToState(searchString) {
     }
   });
 
+  // Restore vehicle state from URL
+  state.vehicle = {
+    has_vehicle: triStateFromUrl(params.get('v_has')),
+    model: params.get('v_model') || '',
+    year_min: params.get('v_ymin'),
+    year_max: params.get('v_ymax'),
+    has_photo: triStateFromUrl(params.get('v_photo')),
+  };
+
   return normalizeState(state);
 }
 
@@ -301,6 +363,13 @@ export function generateRequestKey(state, mode = 'admin') {
       acc[key] = [...safeState.facets[key]].sort();
       return acc;
     }, {}),
+    veh: {
+      hv: safeState.vehicle.has_vehicle,
+      mo: safeState.vehicle.model.trim(),
+      y0: safeState.vehicle.year_min,
+      y1: safeState.vehicle.year_max,
+      hp: safeState.vehicle.has_photo,
+    },
     lim: safeState.pagination.limit,
     off: safeState.pagination.offset,
   };

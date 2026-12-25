@@ -18,7 +18,7 @@ import { ChevronDown } from 'lucide-react';
  * PortalSelect — Custom dropdown rendered via React Portal.
  * Replaces native <select>. Immune to overflow:hidden and z-index issues.
  */
-export default function PortalSelect({ label, value, onChange, options = [], placeholder = 'Select...', error }) {
+export default function PortalSelect({ id, label, value, onChange, options = [], placeholder = 'Select...', error }) {
   const [isOpen, setIsOpen] = useState(false);
 
   const { refs, floatingStyles, context } = useFloating({
@@ -60,7 +60,7 @@ export default function PortalSelect({ label, value, onChange, options = [], pla
         <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</label>
       )}
       <div
-        ref={refs.setReference}
+        ref={refs.setReference} id={id}
         {...getReferenceProps()}
         className={`
           w-full h-10 px-3 flex items-center justify-between cursor-pointer rounded-lg

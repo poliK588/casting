@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useSearch } from '../../context/SearchContext';
-import { HEIGHT_DEFAULT_RANGE } from '../../utils/queryCompiler';
+import { HEIGHT_DEFAULT_RANGE, VEHICLE_YEAR_MIN, VEHICLE_YEAR_MAX, normalizeVehicle } from '../../utils/queryCompiler';
 import { AVAILABILITY_OPTIONS, PROVINCES_OPTIONS } from '../../constants/talentOptions';
 import { CITY_OPTIONS } from '../../constants/locations';
+import { VEHICLE_MAKES, VEHICLE_COLORS } from '../../constants/vehicleOptions';
 import { formatInchesToFeet } from '../../utils/heightFormat';
 import Combobox from './Combobox';
 import Icon from '../shared/Icon';
@@ -33,6 +34,14 @@ const HAIR_COLOR_OPTIONS = ['Black','Brown','Blonde','Red','Grey','White','Bald'
 const HAIR_LENGTH_OPTIONS = ['Short','Medium','Long','Shaved','Bald'];
 const EYE_COLOR_OPTIONS = ['Brown','Blue','Green','Hazel','Grey','Other'];
 const PROVINCE_ITEMS = PROVINCES_OPTIONS.map(p => ({ id: p, name: p }));
+// Exact stored talent_vehicles.make values (same list used by the Talent vehicle form)
+const VEHICLE_MAKE_ITEMS = VEHICLE_MAKES.map(m => ({ id: m, name: m }));
+// Any = null, Yes = true, No = false
+const TRI_STATE_OPTIONS = [
+  { label: 'Any', value: null },
+  { label: 'Yes', value: true },
+  { label: 'No', value: false },
+];
 
 // ── Reusable subcomponents (outside main component to prevent remounts) ──
 
@@ -97,12 +106,37 @@ const LoadingPlaceholder = () => (
   </div>
 );
 
+const TriStateToggle = ({ label, value, onChange, disabled }) => (
+  <div>
+    <p className="text-[10px] font-bold text-slate-400 mb-1">{label}</p>
+    <div className="grid grid-cols-3 gap-1" role="radiogroup" aria-label={label}>
+      {TRI_STATE_OPTIONS.map(opt => {
+        const active = value === opt.value;
+        return (
+          <button key={opt.label} type="button" role="radio" aria-checked={active}
+            onClick={() => onChange(opt.value)} disabled={disabled}
+            className={`text-xs py-1.5 rounded-lg border font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed
+              ${active ? 'bg-navy-50 border-navy-700 text-navy-900' : 'border-slate-200 text-slate-500 hover:border-navy-300'}`}>
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  </div>
+);
+
+const parseYearInput = (raw) => {
+  if (raw === '') return null;
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) ? null : n;
+};
+
 // ── Main component ──
 
 export default function FilterPanel({ activeGroup }) {
   const {
     state, setSearch, setAgeRange, setHeightRange, setWeightRange,
-    setDates, toggleFacet, clearFilters, activeFilters,
+    setDates, toggleFacet, setVehicleFilter, clearFilters, activeFilters,
     refData, isSearchEngineReady, refDataState, refDataErrors, retryResource,
   } = useSearch();
 
@@ -110,7 +144,7 @@ export default function FilterPanel({ activeGroup }) {
     search: true, verification: true, availability: true, dates: true,
     age: true, height: false, weight: false, gender: true, union: false,
     appearance: false, location: false, city: false, sizes: false,
-    skills: false, languages: false, ethnicities: false,
+    skills: false, languages: false, ethnicities: false, vehicle: true,
   });
   const toggle = useCallback((key) => setOpen(prev => ({ ...prev, [key]: !prev[key] })), []);
 
@@ -124,6 +158,7 @@ export default function FilterPanel({ activeGroup }) {
     const rangeActive = (key, defaults) => (s.range?.[key]?.[0] !== defaults[0] || s.range?.[key]?.[1] !== defaults[1]) ? 1 : 0;
     const facetCount = (key) => (f[key] || []).length;
     const dateCount = (s.dates?.exact || (s.dates?.from && s.dates?.to)) ? 1 : 0;
+    const veh = normalizeVehicle(s.vehicle);
     return {
       search: (s.search && s.search.length >= 2) ? 1 : 0,
       verification: facetCount('verification_status'),
@@ -141,6 +176,12 @@ export default function FilterPanel({ activeGroup }) {
       skills: facetCount('skills'),
       languages: facetCount('languages'),
       ethnicities: facetCount('ethnicities'),
+      vehicle: (veh.has_vehicle !== null ? 1 : 0)
+        + facetCount('vehicle_make')
+        + (veh.model.trim() ? 1 : 0)
+        + ((veh.year_min !== null || veh.year_max !== null) ? 1 : 0)
+        + facetCount('vehicle_color')
+        + (veh.has_photo !== null ? 1 : 0),
     };
   }, [state]);
 
@@ -153,7 +194,13 @@ export default function FilterPanel({ activeGroup }) {
   const isMeasurements = activeGroup === 'measurements';
   const isVerification = activeGroup === 'verification';
   const isSkills = activeGroup === 'skills';
-  const showAll = !isDemographics && !isAppearance && !isUnion && !isAvailability && !isLocation && !isMeasurements && !isVerification && !isSkills;
+  const isVehicle = activeGroup === 'vehicle';
+  const showAll = !isDemographics && !isAppearance && !isUnion && !isAvailability && !isLocation && !isMeasurements && !isVerification && !isSkills && !isVehicle;
+
+  // Vehicle UI state (raw values so partially-typed years stay visible in the inputs)
+  const vehicle = state.vehicle || {};
+  const noVehicleSelected = vehicle.has_vehicle === false;
+  const vehicleAttrDisabled = dis || noVehicleSelected;
 
   return (
     <aside className="w-full h-full bg-white flex flex-col overflow-hidden">
@@ -473,6 +520,66 @@ export default function FilterPanel({ activeGroup }) {
            refDataState.ethnicities === 'error' ? <p className="text-xs text-red-400 italic">Failed to load ethnicities</p> :
            <Combobox items={refData.ethnicities} selected={state.facets.ethnicities} onToggle={id => toggleFacet('ethnicities', id)}
              placeholder="Search ethnicities…" disabled={dis} />}
+        </Section>
+        </>)}
+
+        {(isVehicle || showAll) && (<>
+        {/* ── Vehicle ── */}
+        <Section id="vehicle" title="Vehicle" isOpen={open.vehicle} onToggle={toggle} count={counts.vehicle}>
+          <div className="space-y-3">
+            <TriStateToggle label="Has Vehicle" value={vehicle.has_vehicle ?? null} disabled={dis}
+              onChange={v => setVehicleFilter({ has_vehicle: v })} />
+
+            {noVehicleSelected && (
+              <p className="text-[10px] text-slate-400 italic">
+                Vehicle details are disabled while “No vehicle” is selected.
+              </p>
+            )}
+
+            <div>
+              <p className="text-[10px] font-bold text-slate-400 mb-1.5">Make</p>
+              <Combobox items={VEHICLE_MAKE_ITEMS} selected={state.facets.vehicle_make || []}
+                onToggle={id => toggleFacet('vehicle_make', id)}
+                placeholder="Search makes…" disabled={vehicleAttrDisabled} />
+            </div>
+
+            <div>
+              <p className="text-[10px] font-bold text-slate-400 mb-1">Model</p>
+              <input type="text" value={vehicle.model || ''} disabled={vehicleAttrDisabled}
+                onChange={e => setVehicleFilter({ model: e.target.value })}
+                placeholder="e.g. Civic"
+                className="w-full h-7 px-2 text-xs border border-slate-200 rounded text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-navy-400 disabled:opacity-50 disabled:cursor-not-allowed" />
+            </div>
+
+            <div>
+              <p className="text-[10px] font-bold text-slate-400 mb-1">Year</p>
+              <div className="grid grid-cols-2 gap-2">
+                <input type="number" inputMode="numeric" min={VEHICLE_YEAR_MIN} max={VEHICLE_YEAR_MAX}
+                  aria-label="Minimum vehicle year" placeholder="Min"
+                  value={vehicle.year_min ?? ''} disabled={vehicleAttrDisabled}
+                  onChange={e => setVehicleFilter({ year_min: parseYearInput(e.target.value) })}
+                  className="w-full h-7 px-2 text-xs border border-slate-200 rounded text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-navy-400 disabled:opacity-50 disabled:cursor-not-allowed" />
+                <input type="number" inputMode="numeric" min={VEHICLE_YEAR_MIN} max={VEHICLE_YEAR_MAX}
+                  aria-label="Maximum vehicle year" placeholder="Max"
+                  value={vehicle.year_max ?? ''} disabled={vehicleAttrDisabled}
+                  onChange={e => setVehicleFilter({ year_max: parseYearInput(e.target.value) })}
+                  className="w-full h-7 px-2 text-xs border border-slate-200 rounded text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-navy-400 disabled:opacity-50 disabled:cursor-not-allowed" />
+              </div>
+            </div>
+
+            <div>
+              <p className="text-[10px] font-bold text-slate-400 mb-1">Color</p>
+              <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+                {VEHICLE_COLORS.map(c => (
+                  <CheckRow key={c} label={c} checked={(state.facets.vehicle_color || []).includes(c)}
+                    onChange={() => toggleFacet('vehicle_color', c)} disabled={vehicleAttrDisabled} />
+                ))}
+              </div>
+            </div>
+
+            <TriStateToggle label="Has Vehicle Photo" value={vehicle.has_photo ?? null} disabled={vehicleAttrDisabled}
+              onChange={v => setVehicleFilter({ has_photo: v })} />
+          </div>
         </Section>
         </>)}
 

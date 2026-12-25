@@ -5,8 +5,7 @@ import ProfileCompletionBanner from '../components/talent/ProfileCompletionBanne
 import { supabase } from '../services/supabaseClient';
 
 export default function TalentDashboard() {
-  const { profile } = useOutletContext();
-  const [mediaCount, setMediaCount] = useState(0);
+  const { profile, completionUser, profileMediaCount } = useOutletContext();
   const [submissionsCount, setSubmissionsCount] = useState(0);
   const [invitationsCount, setInvitationsCount] = useState(0);
   const [daysAvailable, setDaysAvailable] = useState(0);
@@ -22,11 +21,7 @@ export default function TalentDashboard() {
       const lastDay = new Date(year, now.getMonth() + 1, 0).getDate();
       const lastDayStr = `${year}-${month}-${String(lastDay).padStart(2, '0')}`;
 
-      const [mediaRes, subRes, invRes, daysRes] = await Promise.all([
-        supabase
-          .from('media')
-          .select('*', { count: 'exact', head: true })
-          .eq('profile_id', profile.id),
+      const [subRes, invRes, daysRes] = await Promise.all([
         supabase
           .from('auditions')
           .select('*', { count: 'exact', head: true })
@@ -48,7 +43,6 @@ export default function TalentDashboard() {
           .lte('date', lastDayStr)
       ]);
 
-      setMediaCount(mediaRes.count || 0);
       setSubmissionsCount(subRes.count || 0);
       setInvitationsCount(invRes.count || 0);
 
@@ -80,7 +74,7 @@ export default function TalentDashboard() {
       </div>
 
       {/* ── Profile Completion Banner ── */}
-      {profile && <ProfileCompletionBanner user={profile} mediaCount={mediaCount} />}
+      {completionUser && <ProfileCompletionBanner user={completionUser} mediaCount={profileMediaCount} />}
 
       {/* ── KPI Cards ── */}
       <div className="grid grid-cols-5 gap-3.5">

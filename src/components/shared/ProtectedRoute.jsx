@@ -61,8 +61,12 @@ export default function ProtectedRoute({ allowedRoles = [] }) {
     return <Navigate to="/login" replace />;
   }
 
-  // Trap specifically for Database/Network failures, not just empty profiles
-  if (isAuthenticated && profileError) {
+  // Fail closed: a role-restricted route must never render without a loaded profile.
+  const isRoleRestricted = allowedRoles.length > 0;
+  const profileMissing = isRoleRestricted && !profile;
+
+  // Trap Database/Network failures and missing profiles on role-restricted routes
+  if (isAuthenticated && (profileError || profileMissing)) {
     return (
       <div className="hero-bg min-h-screen flex flex-col items-center justify-center p-6 text-center">
         <div className="bg-slate-800/60 backdrop-blur-xl border border-white/[.07] rounded-2xl p-8 max-w-sm shadow-2xl">
@@ -84,7 +88,8 @@ export default function ProtectedRoute({ allowedRoles = [] }) {
     );
   }
 
-  if (allowedRoles.length > 0 && profile && !allowedRoles.includes(profile.role)) {
+  // Fail closed: a missing or non-matching role is never authorized.
+  if (isRoleRestricted && !allowedRoles.includes(profile?.role)) {
     return <Navigate to="/" replace />;
   }
 

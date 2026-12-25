@@ -179,6 +179,7 @@ export const AuthProvider = ({ children }) => {
             .from('media')
             .select('*')
             .eq('profile_id', data.id)
+            .eq('media_context', 'profile')
             .order('display_order', { ascending: true });
           mediaData = await resolveMediaRuntimeUrls(media || []);
         }

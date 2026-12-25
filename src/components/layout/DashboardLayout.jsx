@@ -16,7 +16,7 @@ import { normalizeProfile } from '../../utils/profileAdapter';
 export default function DashboardLayout({ type }) {
   const isAdmin = type === 'admin';
   const isTalent = type === 'talent';
-  const { user: authUser, profile: globalProfile } = useAuth();
+  const { user: authUser, profile: globalProfile, mediaItems } = useAuth();
   const { activeNav } = useContext(AppContext);
 
   // ── State ──
@@ -102,6 +102,16 @@ export default function DashboardLayout({ type }) {
       }
     : null;
 
+  // ── Profile completion inputs (shared by Talent Dashboard + Profile pages) ──
+  // Photo + gallery come from the AuthContext source that media handlers refresh;
+  // only active, ready profile-gallery media counts (vehicle photos excluded).
+  const profileMediaCount = (mediaItems || []).filter(
+    (m) => m.media_context === 'profile' && !m.deleted_at && m.status === 'ready'
+  ).length;
+  const completionUser = profile
+    ? { ...profile, heroImg: globalProfile ? (globalProfile.image_url || '') : profile.heroImg }
+    : null;
+
   // ── Admin: 3-level layout ──
   if (isAdmin) {
     return (
@@ -165,7 +175,7 @@ export default function DashboardLayout({ type }) {
 
           {/* ── Zone C: Flexible Content Area (single scroll owner) ── */}
           <div className="flex-1 min-h-0 h-full overflow-y-auto scroll-area">
-            <Outlet context={{ profile, privateInfo, refreshProfile }} />
+            <Outlet context={{ profile, privateInfo, refreshProfile, completionUser, profileMediaCount }} />
           </div>
 
         </main>

@@ -3,6 +3,7 @@ import StatsBar from '../components/admin/StatsBar';
 import ActiveFiltersBar from '../components/admin/ActiveFiltersBar';
 import Toolbar from '../components/admin/Toolbar';
 import TalentGrid from '../components/admin/TalentGrid';
+import TalentDetailModal from '../components/modals/TalentDetailModal';
 
 export default function AdminDashboard() {
   return (
@@ -13,6 +14,7 @@ export default function AdminDashboard() {
       <div className="flex-1 overflow-y-auto">
         <TalentGrid />
       </div>
+      <TalentDetailModal />
     </div>
   );
 }

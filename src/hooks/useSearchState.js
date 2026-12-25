@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '../services/supabaseClient';
 import { executeTalentSearch } from '../services/talentService';
-import { stateToUrl, urlToState, generateRequestKey, DEFAULT_STATE, HEIGHT_DEFAULT_RANGE } from '../utils/queryCompiler';
+import { stateToUrl, urlToState, generateRequestKey, DEFAULT_STATE, HEIGHT_DEFAULT_RANGE, normalizeVehicle } from '../utils/queryCompiler';
 
 const __DEV__ = import.meta.env.DEV;
 const log = {
@@ -323,6 +323,35 @@ export default function useSearchState() {
     triggerSearch(next, true);
   }, [triggerSearch]);
 
+  // ── Vehicle filters ──
+  // Tri-state toggles search immediately; typed fields (model, years) are debounced.
+  // Selecting "Has Vehicle = No" clears all per-vehicle attributes, since they
+  // cannot apply to talents without a vehicle.
+  const setVehicleFilter = useCallback((patch) => {
+    setState(prev => {
+      const prevVehicle = prev.vehicle || DEFAULT_STATE.vehicle;
+      let vehicle = { ...prevVehicle, ...patch };
+      let facets = prev.facets;
+
+      if (patch.has_vehicle === false) {
+        vehicle = { ...DEFAULT_STATE.vehicle, has_vehicle: false };
+        facets = { ...prev.facets, vehicle_make: [], vehicle_color: [] };
+      }
+
+      const next = {
+        ...prev,
+        vehicle,
+        facets,
+        pagination: { ...prev.pagination, offset: 0 },
+      };
+
+      const typedKeys = ['model', 'year_min', 'year_max'];
+      const isTyped = Object.keys(patch).some(k => typedKeys.includes(k));
+      triggerSearch(next, !isTyped);
+      return next;
+    });
+  }, [triggerSearch]);
+
   const loadMore = useCallback(() => {
     setState(prev => {
       const next = {
@@ -368,6 +397,12 @@ export default function useSearchState() {
           const item = dict.find(x => x.id === id);
           chips.push({ key: `${facetKey}:${id}`, label: item?.name || id.slice(0, 8), remove: () => toggleFacet(facetKey, id) });
         });
+      } else if (facetKey === 'vehicle_make' || facetKey === 'vehicle_color') {
+        // Prefixed so vehicle values never look like appearance values (e.g. "Black")
+        const prefix = facetKey === 'vehicle_make' ? 'Make' : 'Vehicle Color';
+        s.facets[facetKey].forEach(v => {
+          chips.push({ key: `${facetKey}:${v}`, label: `${prefix}: ${v}`, remove: () => toggleFacet(facetKey, v) });
+        });
       } else {
         s.facets[facetKey].forEach(v => {
           chips.push({ key: `${facetKey}:${v}`, label: v.charAt(0).toUpperCase() + v.slice(1), remove: () => toggleFacet(facetKey, v) });
@@ -375,8 +410,31 @@ export default function useSearchState() {
       }
     });
 
+    // ── Vehicle chips (use normalized values so partially-typed years don't show) ──
+    const veh = normalizeVehicle(s.vehicle);
+    if (veh.has_vehicle !== null) {
+      chips.push({ key: 'vehicle:has', label: `Has Vehicle: ${veh.has_vehicle ? 'Yes' : 'No'}`, remove: () => setVehicleFilter({ has_vehicle: null }) });
+    }
+    if (veh.model.trim()) {
+      chips.push({ key: 'vehicle:model', label: `Model: ${veh.model.trim()}`, remove: () => setVehicleFilter({ model: '' }) });
+    }
+    if (veh.year_min !== null || veh.year_max !== null) {
+      let yearLabel;
+      if (veh.year_min !== null && veh.year_max !== null) {
+        yearLabel = veh.year_min === veh.year_max ? `${veh.year_min}` : `${veh.year_min}–${veh.year_max}`;
+      } else if (veh.year_min !== null) {
+        yearLabel = `${veh.year_min}+`;
+      } else {
+        yearLabel = `≤ ${veh.year_max}`;
+      }
+      chips.push({ key: 'vehicle:year', label: `Vehicle Year: ${yearLabel}`, remove: () => setVehicleFilter({ year_min: null, year_max: null }) });
+    }
+    if (veh.has_photo !== null) {
+      chips.push({ key: 'vehicle:photo', label: `Vehicle Photo: ${veh.has_photo ? 'Yes' : 'No'}`, remove: () => setVehicleFilter({ has_photo: null }) });
+    }
+
     return chips;
-  }, [state, dictionaries, setSearch, setAgeRange, setHeightRange, setWeightRange, setDates, toggleFacet]);
+  }, [state, dictionaries, setSearch, setAgeRange, setHeightRange, setWeightRange, setDates, toggleFacet, setVehicleFilter]);
 
   const enrichedResults = useMemo(() => {
     if (!isSearchEngineReady) return [];
@@ -427,6 +485,7 @@ export default function useSearchState() {
     setWeightRange,
     setDates,
     toggleFacet,
+    setVehicleFilter,
     clearFilters,
     loadMore,
     activeFilters,

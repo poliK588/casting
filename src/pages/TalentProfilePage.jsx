@@ -1,21 +1,37 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import TalentProfileForm from '../components/forms/TalentProfileForm';
 import ProfileCompletionBanner from '../components/talent/ProfileCompletionBanner';
 import { supabase } from '../services/supabaseClient';
 import { profileGuard } from '../utils/profileGuard';
 
+const areUuidSetsEqual = (a, b) => {
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const id of setA) {
+    if (!setB.has(id)) return false;
+  }
+  return true;
+};
+
 export default function TalentProfilePage() {
-  const { refreshProfile } = useOutletContext();
+  const { completionUser, profileMediaCount, refreshProfile } = useOutletContext();
   const [formData, setFormData] = useState(null);
   const [privateData, setPrivateData] = useState(null);
   const [skillOptions, setSkillOptions] = useState([]);
   const [langOptions, setLangOptions] = useState([]);
   const [ethOptions, setEthOptions] = useState([]);
+  const [skillsLoadError, setSkillsLoadError] = useState('');
+  const [langsLoadError, setLangsLoadError] = useState('');
+  const savedSkillsRef = useRef(null);
+  const savedLangsRef = useRef(null);
+  const skillsDictReadyRef = useRef(false);
+  const langsDictReadyRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [mediaCount, setMediaCount] = useState(0);
   const [vehicles, setVehicles] = useState([]);
 
   // ── Load Logic ──
@@ -51,26 +67,52 @@ export default function TalentProfilePage() {
           };
 
           // Flatten relations
-          const skills = data.user_skills?.map(s => s.skill_id) || [];
-          const languages = data.user_languages?.map(l => l.language_id) || [];
+          const skills = Array.from(new Set(data.user_skills?.map(s => s.skill_id).filter(Boolean) || []));
+          const languages = Array.from(new Set(data.user_languages?.map(l => l.language_id).filter(Boolean) || []));
           const ethnicity = data.user_ethnicities?.[0]?.ethnicity_id || null;
+
+          savedSkillsRef.current = skills;
+          savedLangsRef.current = languages;
 
           // Full spread — everything from DB + flattened priv + relations
           setFormData({ ...data, ...priv, skills, languages, ethnicity });
           setPrivateData(priv);
         } else {
+          if (!error) {
+            savedSkillsRef.current = [];
+            savedLangsRef.current = [];
+          }
           setFormData({});
           setPrivateData({});
         }
 
         // Fetch Dicts for Multi-selects
         const [skillsRes, langsRes, ethsRes] = await Promise.all([
-          supabase.from('skills').select('id, name'),
-          supabase.from('languages').select('id, name'),
+          supabase.from('skills').select('id, name').order('name', { ascending: true }),
+          supabase.from('languages').select('id, name').order('name', { ascending: true }),
           supabase.from('ethnicities').select('id, name')
         ]);
-        if (skillsRes.data) setSkillOptions(skillsRes.data.map(i => ({ value: i.id, label: i.name })));
-        if (langsRes.data) setLangOptions(langsRes.data.map(i => ({ value: i.id, label: i.name })));
+
+        if (skillsRes.error) {
+          console.error('Failed to load skills dictionary:', skillsRes.error);
+          skillsDictReadyRef.current = false;
+          setSkillsLoadError('Unable to load skills. Please try again.');
+        } else {
+          skillsDictReadyRef.current = Array.isArray(skillsRes.data);
+          setSkillsLoadError('');
+          if (skillsRes.data) setSkillOptions(skillsRes.data.map(i => ({ value: i.id, label: i.name })));
+        }
+
+        if (langsRes.error) {
+          console.error('Failed to load languages dictionary:', langsRes.error);
+          langsDictReadyRef.current = false;
+          setLangsLoadError('Unable to load languages. Please try again.');
+        } else {
+          langsDictReadyRef.current = Array.isArray(langsRes.data);
+          setLangsLoadError('');
+          if (langsRes.data) setLangOptions(langsRes.data.map(i => ({ value: i.id, label: i.name })));
+        }
+
         if (ethsRes.data) setEthOptions(ethsRes.data.map(i => ({ value: i.id, label: i.name })));
 
       } catch (err) {
@@ -81,19 +123,6 @@ export default function TalentProfilePage() {
     }
     loadData();
   }, []);
-
-  // ── Media count for ProfileCompletionBanner ──
-  useEffect(() => {
-    const fetchMediaCount = async () => {
-      if (!formData?.id) return;
-      const { count } = await supabase
-        .from('media')
-        .select('*', { count: 'exact', head: true })
-        .eq('profile_id', formData.id);
-      setMediaCount(count || 0);
-    };
-    fetchMediaCount();
-  }, [formData?.id]);
 
   // ── Load talent vehicles ──
   const refreshVehicles = async () => {
@@ -173,24 +202,41 @@ export default function TalentProfilePage() {
       const privRes = await supabase.from('profile_private_info').upsert(privData, { onConflict: 'auth_id' });
       if (privRes.error) throw new Error(privRes.error.message || 'Supabase error updating private info.');
 
-      // 8. SYNC SKILLS — DELETE + INSERT using profile.id
-      const { error: skillDelErr } = await supabase.from('user_skills').delete().eq('user_id', profile.id);
-      if (skillDelErr) { console.error('[RELATION_SYNC_FAILED]', skillDelErr); throw skillDelErr; }
+      // 8–9. ATOMIC SYNC SKILLS & LANGUAGES via transactional RPC
+      const skillsCanSync =
+        !skillsLoadError &&
+        skillsDictReadyRef.current &&
+        Array.isArray(savedSkillsRef.current);
 
-      if (skillsToSave.length) {
-        const skillRows = skillsToSave.map(skill_id => ({ user_id: profile.id, skill_id }));
-        const { error: skillInsErr } = await supabase.from('user_skills').insert(skillRows);
-        if (skillInsErr) { console.error('[RELATION_SYNC_FAILED]', skillInsErr); throw skillInsErr; }
-      }
+      const langsCanSync =
+        !langsLoadError &&
+        langsDictReadyRef.current &&
+        Array.isArray(savedLangsRef.current);
 
-      // 9. SYNC LANGUAGES — DELETE + INSERT using profile.id
-      const { error: langDelErr } = await supabase.from('user_languages').delete().eq('user_id', profile.id);
-      if (langDelErr) { console.error('[RELATION_SYNC_FAILED]', langDelErr); throw langDelErr; }
+      const skillIdsToSync =
+        skillsCanSync && !areUuidSetsEqual(skillsToSave, savedSkillsRef.current)
+          ? skillsToSave
+          : null;
 
-      if (langsToSave.length) {
-        const languageRows = langsToSave.map(language_id => ({ user_id: profile.id, language_id }));
-        const { error: langInsErr } = await supabase.from('user_languages').insert(languageRows);
-        if (langInsErr) { console.error('[RELATION_SYNC_FAILED]', langInsErr); throw langInsErr; }
+      const languageIdsToSync =
+        langsCanSync && !areUuidSetsEqual(langsToSave, savedLangsRef.current)
+          ? langsToSave
+          : null;
+
+      if (skillIdsToSync !== null || languageIdsToSync !== null) {
+        const { error: syncError } = await supabase.rpc(
+          'sync_talent_skills_and_languages',
+          {
+            p_skill_ids: skillIdsToSync,
+            p_language_ids: languageIdsToSync
+          }
+        );
+        if (syncError) {
+          console.error('[RELATION_SYNC_FAILED]', syncError);
+          throw syncError;
+        }
+        if (skillIdsToSync !== null) savedSkillsRef.current = skillIdsToSync;
+        if (languageIdsToSync !== null) savedLangsRef.current = languageIdsToSync;
       }
 
       // 10. SYNC ETHNICITY — DELETE + INSERT (single value) using profile.id
@@ -208,6 +254,7 @@ export default function TalentProfilePage() {
     } catch (err) {
       console.error('[SAVE_FAILED]', err);
       setErrorMsg(err.message || 'Failed to save profile. Please try again.');
+      throw err;
     } finally {
       setIsSubmitting(false);
     }
@@ -233,20 +280,16 @@ export default function TalentProfilePage() {
       </div>
 
       {/* ── Profile Completion Banner ── */}
-      {formData && (
-        <ProfileCompletionBanner
-          user={{
-            heroImg: formData.image_url || '',
-            height_ft: formData.height_ft ?? null,
-            height_in: formData.height_in ?? null,
-            weight_lbs: formData.weight_lbs ?? null,
-            skills: formData.skills || [],
-            languages: formData.languages || [],
-            union_status: formData.union_status || null,
-            _raw: formData,
-          }}
-          mediaCount={mediaCount}
-        />
+      {completionUser && (
+        <ProfileCompletionBanner user={completionUser} mediaCount={profileMediaCount} />
+      )}
+
+      {/* ── Dictionary Load Errors ── */}
+      {(skillsLoadError || langsLoadError) && (
+        <div role="alert" className="p-4 bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold rounded-xl space-y-1">
+          {skillsLoadError && <p>{skillsLoadError}</p>}
+          {langsLoadError && <p>{langsLoadError}</p>}
+        </div>
       )}
 
       <TalentProfileForm
