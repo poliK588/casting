@@ -101,13 +101,158 @@ function LoadMoreBtn({ onClick, isAppending }) {
   );
 }
 
+// Stale-results warning banner when a new search fails while previous results remain visible
+function StaleResultsWarning({ error, onRetry, loading }) {
+  return (
+    <div
+      role="alert"
+      className="mx-5 mt-5 px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3"
+    >
+      <div className="flex items-start gap-2.5 min-w-0">
+        <div className="mt-0.5 flex-shrink-0">
+          <Icon name="info" size={16} color="#d97706" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-amber-800">
+            Unable to update search results. Previous results are still displayed.
+          </p>
+          {error && <p className="text-[11px] text-amber-700 mt-0.5 truncate">{error}</p>}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={loading}
+        className="flex-shrink-0 h-7 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
+// Inline pagination error near Load More
+function LoadMoreErrorBanner({ error, onRetry, isAppending }) {
+  return (
+    <div className="flex justify-center py-4 pb-8 px-5">
+      <div
+        role="alert"
+        className="w-full max-w-md px-4 py-2.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3"
+      >
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-red-700">Unable to load more results.</p>
+          {error && <p className="text-[11px] text-red-500 truncate">{error}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={isAppending}
+          className="flex-shrink-0 h-7 px-3 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50"
+        >
+          Retry
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const REF_RESOURCES = [
+  { key: 'skills', label: 'Skills' },
+  { key: 'languages', label: 'Languages' },
+  { key: 'ethnicities', label: 'Ethnicities' },
+  { key: 'userSkills', label: 'Skill data' },
+];
+
 export default function TalentGrid() {
-  const { results, loading, isAppending, isSearchEngineReady, error, hasMore, loadMore, clearFilters } = useSearch();
+  const {
+    results,
+    loading,
+    isAppending,
+    isSearchEngineReady,
+    refDataState,
+    refDataErrors,
+    retryResource,
+    error,
+    loadMoreError,
+    retrySearch,
+    retryLoadMore,
+    hasMore,
+    loadMore,
+    clearFilters,
+  } = useSearch();
   const { viewMode } = useContext(AppContext);
 
   // ── HARD RELIABILITY GATE ──
-  // Full skeleton until ALL dictionaries are loaded.
+  // Show error recovery if any reference resource failed; otherwise show skeletons while loading.
   if (!isSearchEngineReady) {
+    const failedResources = REF_RESOURCES.filter(r => refDataState?.[r.key] === 'error');
+    const loadingResources = REF_RESOURCES.filter(r => refDataState?.[r.key] === 'loading');
+
+    if (failedResources.length > 0) {
+      const handleRetryAllFailed = () => {
+        failedResources.forEach(r => retryResource(r.key));
+      };
+
+      return (
+        <div
+          role="alert"
+          className="flex flex-col items-center justify-center py-24 px-5 text-center"
+        >
+          <div className="w-16 h-16 rounded-2xl bg-red-50 flex items-center justify-center mb-4">
+            <Icon name="info" size={28} color="#ef4444" />
+          </div>
+          <p className="text-sm font-bold text-slate-700">Unable to load search data</p>
+          <p className="text-xs text-slate-400 mt-1 max-w-md">
+            Some required reference data failed to load. Retry the failed{' '}
+            {failedResources.length === 1 ? 'resource' : 'resources'} to continue.
+          </p>
+
+          <div className="w-full max-w-md mt-5 space-y-2 text-left">
+            {failedResources.map(({ key, label }) => (
+              <div
+                key={key}
+                className="px-3 py-2 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-red-700 truncate">{label} failed to load</p>
+                  {refDataErrors?.[key] && (
+                    <p className="text-[11px] text-red-500 truncate">{refDataErrors[key]}</p>
+                  )}
+                </div>
+                {failedResources.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => retryResource(key)}
+                    className="flex-shrink-0 text-[11px] font-bold text-red-700 bg-red-100 hover:bg-red-200 rounded px-2.5 py-1 transition-colors"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {loadingResources.length > 0 && (
+            <div className="flex items-center gap-2 mt-3 text-xs text-slate-400">
+              <svg className="animate-spin h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+              <span>Loading {loadingResources.map(r => r.label).join(', ')}…</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={handleRetryAllFailed}
+            className="mt-5 flex items-center gap-2 h-9 px-5 bg-navy-900 hover:bg-navy-800 text-white text-xs font-bold rounded-lg transition-colors"
+          >
+            {failedResources.length > 1 ? 'Retry all failed' : 'Retry'}
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="p-5 grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))' }}>
         {Array.from({ length: 12 }).map((_, i) => <SkeletonCard key={i} />)}
@@ -127,18 +272,29 @@ export default function TalentGrid() {
   // Error state with no results
   if (error && results.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-24 text-center">
+      <div role="alert" className="flex flex-col items-center justify-center py-24 px-5 text-center">
         <div className="w-16 h-16 rounded-2xl bg-red-50 flex items-center justify-center mb-4">
           <Icon name="info" size={28} color="#ef4444" />
         </div>
-        <p className="text-sm font-bold text-slate-500">Something went wrong</p>
+        <p className="text-sm font-bold text-slate-700">Unable to load search results</p>
         <p className="text-xs text-slate-400 mt-1 max-w-xs">{error}</p>
-        <button
-          onClick={clearFilters}
-          className="mt-4 text-xs text-navy-700 font-semibold hover:underline transition-colors"
-        >
-          Reset filters
-        </button>
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={retrySearch}
+            disabled={loading}
+            className="flex items-center gap-2 h-9 px-5 bg-navy-900 hover:bg-navy-800 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="text-xs text-navy-700 font-semibold hover:underline transition-colors"
+          >
+            Reset filters
+          </button>
+        </div>
       </div>
     );
   }
@@ -167,14 +323,25 @@ export default function TalentGrid() {
   // Flicker prevention (#11, #12): previous results remain visible.
   // Loading overlay appears on top without clearing them.
 
+  const paginationFooter = !error && (
+    loadMoreError ? (
+      <LoadMoreErrorBanner error={loadMoreError} onRetry={retryLoadMore} isAppending={isAppending} />
+    ) : hasMore ? (
+      <LoadMoreBtn onClick={loadMore} isAppending={isAppending} />
+    ) : null
+  );
+
   // List view
   if (viewMode === 'list') {
     return (
       <div className="relative">
         {loading && results.length > 0 && <LoadingOverlay />}
+        {error && results.length > 0 && (
+          <StaleResultsWarning error={error} onRetry={retrySearch} loading={loading} />
+        )}
         <div className="flex flex-col gap-2 p-5">
           {results.map(t => <TalentListRow key={t.id} talent={t} />)}
-          {hasMore && <LoadMoreBtn onClick={loadMore} isAppending={isAppending} />}
+          {paginationFooter}
         </div>
       </div>
     );
@@ -184,10 +351,13 @@ export default function TalentGrid() {
   return (
     <div className="relative">
       {loading && results.length > 0 && <LoadingOverlay />}
+      {error && results.length > 0 && (
+        <StaleResultsWarning error={error} onRetry={retrySearch} loading={loading} />
+      )}
       <div className="p-5 grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))' }}>
         {results.map(t => <TalentCard key={t.id} talent={t} />)}
       </div>
-      {hasMore && <LoadMoreBtn onClick={loadMore} isAppending={isAppending} />}
+      {paginationFooter}
     </div>
   );
 }

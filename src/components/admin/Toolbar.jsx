@@ -4,7 +4,8 @@ import { useSearch } from '../../context/SearchContext';
 import Icon from '../shared/Icon';
 
 export default function Toolbar() {
-  const { results } = useSearch();
+  const { results, refreshResults, isRefreshing, loading, isAppending, isSearchEngineReady } = useSearch();
+  const refreshDisabled = !isSearchEngineReady || loading || isAppending || isRefreshing;
   const { viewMode, setViewMode } = useContext(AppContext);
 
   return (
@@ -16,6 +17,23 @@ export default function Toolbar() {
         <span className="ml-1 text-xs text-slate-400 bg-slate-100 rounded-full px-2 py-0.5 flex-shrink-0">
           {results.length} result{results.length !== 1 ? 's' : ''}
         </span>
+        <button
+          type="button"
+          onClick={() => refreshResults()}
+          disabled={refreshDisabled}
+          title="Refresh results"
+          aria-label="Refresh results"
+          aria-busy={isRefreshing}
+          className="h-6 w-6 flex-shrink-0 flex items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-navy-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <svg
+            className={isRefreshing ? 'animate-spin' : ''}
+            width="13" height="13" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="2" aria-hidden="true"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+        </button>
       </div>
       <div className="flex items-center gap-2">
         {/* View toggle */}

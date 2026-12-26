@@ -12,6 +12,14 @@ const log = {
 
 const CACHE_MAX = 80;
 const CACHE_TTL = 45_000;
+const STALE_AFTER_MS = 45_000;
+
+// Key identifying the filter/search set, independent of pagination offset.
+const getFiltersKey = (s) =>
+  generateRequestKey({
+    ...s,
+    pagination: { limit: s.pagination.limit, offset: 0 },
+  });
 
 class LRUCache {
   constructor(max = CACHE_MAX) {
@@ -92,6 +100,24 @@ export default function useSearchState() {
     }
   }, []);
 
+  // Refresh-time variant: never touches refDataState, so a failure keeps the
+  // previously loaded mapping and does not knock the engine back to "not ready".
+  const refreshUserSkills = useCallback(async () => {
+    try {
+      const { data, error } = await supabase.from('user_skills').select('user_id, skill_id');
+      if (error) throw error;
+      const map = {};
+      (data || []).forEach(row => {
+        if (!map[row.user_id]) map[row.user_id] = [];
+        map[row.user_id].push(row.skill_id);
+      });
+      return map;
+    } catch (err) {
+      log.warn('REFRESH user_skills FAILED — keeping previous mapping', err?.message);
+      return null;
+    }
+  }, []);
+
   const retryResource = useCallback((resource) => {
     log.info('RETRY', resource);
     setRefDataState(p => ({ ...p, [resource]: 'loading' }));
@@ -125,6 +151,7 @@ export default function useSearchState() {
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [loadMoreError, setLoadMoreError] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [isAppending, setIsAppending] = useState(false);
 
@@ -134,102 +161,24 @@ export default function useSearchState() {
   const urlDebounceRef = useRef(null);
   const cacheRef = useRef(new LRUCache(CACHE_MAX));
   const inFlightKeyRef = useRef(null);
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+  const loadedFiltersKeyRef = useRef(null);
+  const isLoadingRef = useRef(false);
+  const isAppendingRef = useRef(false);
 
-  const userSkillMapRef = useRef(userSkillMap);
-  const skillNameMapRef = useRef(skillNameMap);
-  useEffect(() => { userSkillMapRef.current = userSkillMap; }, [userSkillMap]);
-  useEffect(() => { skillNameMapRef.current = skillNameMap; }, [skillNameMap]);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const isRefreshingRef = useRef(false);
+  // Timestamp of the last successful network fetch backing the displayed results.
+  const lastFetchedAtRef = useRef(null);
 
   const isReadyRef = useRef(false);
   isReadyRef.current = isSearchEngineReady;
 
-  const executeSearch = useCallback(async (searchState, append = false) => {
-    if (!isReadyRef.current) {
-      log.warn('BLOCKED: Engine not ready');
-      return;
-    }
-
-    const key = generateRequestKey(searchState);
-
-    if (inFlightKeyRef.current === key && !append) {
-      log.info('DEDUP: identical request already in-flight');
-      return;
-    }
-
-    if (!append) {
-      const cached = cacheRef.current.get(key);
-      if (cached) {
-        setResults(cached.rows);
-        setHasMore(cached.hasMore);
-        setLoading(false);
-        setError(null);
-        return;
-      }
-    }
-
-    const requestFiltersKey = generateRequestKey({
-      ...searchState,
-      pagination: { limit: searchState.pagination.limit, offset: 0 },
-    });
-
-    const thisRequestId = ++requestIdRef.current;
-    inFlightKeyRef.current = key;
-
-    if (abortRef.current) abortRef.current.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    if (!append) setLoading(true);
-    else setIsAppending(true);
-    setError(null);
-
-    log.info('SEARCH START', { id: thisRequestId, append });
-
-    try {
-      const data = await executeTalentSearch(searchState, controller.signal);
-
-      if (thisRequestId !== requestIdRef.current) {
-        log.warn('STALE response discarded');
-        return;
-      }
-
-      const rows = data || [];
-      const limit = searchState.pagination.limit;
-      const moreAvailable = rows.length > limit;
-      const displayRows = moreAvailable ? rows.slice(0, limit) : rows;
-
-      if (append) {
-        const currentFiltersKey = generateRequestKey({
-          ...searchState,
-          pagination: { limit: searchState.pagination.limit, offset: 0 },
-        });
-        if (currentFiltersKey !== requestFiltersKey) {
-          log.warn('PAGINATION INTEGRITY VIOLATION');
-          return;
-        }
-      }
-
-      cacheRef.current.set(key, { rows: displayRows, hasMore: moreAvailable });
-
-      setHasMore(moreAvailable);
-      if (append) {
-        setResults(prev => [...prev, ...displayRows]);
-      } else {
-        setResults(displayRows);
-      }
-
-      log.info('SEARCH DONE', { id: thisRequestId, rows: displayRows.length });
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      if (thisRequestId !== requestIdRef.current) return;
-      log.error('SEARCH ERROR', err.message);
-      setError(err.message || 'Search failed');
-    } finally {
-      if (thisRequestId === requestIdRef.current) {
-        setLoading(false);
-        setIsAppending(false);
-        if (inFlightKeyRef.current === key) inFlightKeyRef.current = null;
-      }
+  const endRefreshState = useCallback(() => {
+    if (isRefreshingRef.current) {
+      isRefreshingRef.current = false;
+      setIsRefreshing(false);
     }
   }, []);
 
@@ -244,7 +193,152 @@ export default function useSearchState() {
     }, 300);
   }, []);
 
+  const executeSearch = useCallback(async (searchState, append = false) => {
+    if (!isReadyRef.current) {
+      log.warn('BLOCKED: Engine not ready');
+      return;
+    }
+
+    const key = generateRequestKey(searchState);
+    const requestFiltersKey = getFiltersKey(searchState);
+
+    if (inFlightKeyRef.current === key) {
+      log.info('DEDUP: identical request already in-flight');
+      return;
+    }
+
+    if (append) {
+      if (isAppendingRef.current || isLoadingRef.current) {
+        log.info('DEDUP: append blocked while request in-flight');
+        return;
+      }
+      if (loadedFiltersKeyRef.current !== null && loadedFiltersKeyRef.current !== requestFiltersKey) {
+        log.warn('PAGINATION INTEGRITY VIOLATION: filters changed');
+        return;
+      }
+    }
+
+    if (!append) {
+      const cached = cacheRef.current.get(key);
+      if (cached) {
+        // A cache hit supersedes any in-flight request: invalidate it so its
+        // late response or error can never overwrite the cached results.
+        requestIdRef.current++;
+        if (abortRef.current) abortRef.current.abort();
+        inFlightKeyRef.current = null;
+        isAppendingRef.current = false;
+        setIsAppending(false);
+        endRefreshState();
+        lastFetchedAtRef.current = cached.fetchedAt ?? lastFetchedAtRef.current;
+        loadedFiltersKeyRef.current = requestFiltersKey;
+        setResults(cached.rows);
+        setHasMore(cached.hasMore);
+        isLoadingRef.current = false;
+        setLoading(false);
+        setError(null);
+        setLoadMoreError(null);
+        return;
+      }
+    }
+
+    const thisRequestId = ++requestIdRef.current;
+    inFlightKeyRef.current = key;
+
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (!append) {
+      endRefreshState();
+      isLoadingRef.current = true;
+      setLoading(true);
+      setError(null);
+      setLoadMoreError(null);
+    } else {
+      isAppendingRef.current = true;
+      setIsAppending(true);
+      setLoadMoreError(null);
+    }
+
+    log.info('SEARCH START', { id: thisRequestId, append });
+
+    try {
+      const data = await executeTalentSearch(searchState, controller.signal);
+
+      if (thisRequestId !== requestIdRef.current) {
+        log.warn('STALE response discarded');
+        return;
+      }
+
+      const liveFiltersKey = getFiltersKey(latestStateRef.current);
+      if (liveFiltersKey !== requestFiltersKey) {
+        log.warn('STALE filters mismatch discarded');
+        return;
+      }
+
+      if (append && loadedFiltersKeyRef.current !== null && loadedFiltersKeyRef.current !== requestFiltersKey) {
+        log.warn('PAGINATION INTEGRITY VIOLATION');
+        return;
+      }
+
+      const rows = data || [];
+      const limit = searchState.pagination.limit;
+      const moreAvailable = rows.length > limit;
+      const displayRows = moreAvailable ? rows.slice(0, limit) : rows;
+
+      const fetchedAt = Date.now();
+      cacheRef.current.set(key, { rows: displayRows, hasMore: moreAvailable, fetchedAt });
+
+      setHasMore(moreAvailable);
+      if (append) {
+        setResults(prev => {
+          const seen = new Set(prev.map(r => r.id));
+          const uniqueNew = displayRows.filter(r => !seen.has(r.id));
+          return [...prev, ...uniqueNew];
+        });
+        setState(prev => {
+          if (getFiltersKey(prev) !== requestFiltersKey) return prev;
+          const next = {
+            ...prev,
+            pagination: { ...prev.pagination, offset: searchState.pagination.offset },
+          };
+          latestStateRef.current = next;
+          syncUrl(next);
+          return next;
+        });
+        setLoadMoreError(null);
+      } else {
+        loadedFiltersKeyRef.current = requestFiltersKey;
+        lastFetchedAtRef.current = fetchedAt;
+        setResults(displayRows);
+        setError(null);
+        setLoadMoreError(null);
+      }
+
+      log.info('SEARCH DONE', { id: thisRequestId, rows: displayRows.length });
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (thisRequestId !== requestIdRef.current) return;
+      log.error('SEARCH ERROR', err?.message);
+      if (append) {
+        setLoadMoreError(err?.message || 'Failed to load more results');
+      } else {
+        setError(err?.message || 'Search failed');
+      }
+    } finally {
+      if (thisRequestId === requestIdRef.current) {
+        isLoadingRef.current = false;
+        isAppendingRef.current = false;
+        setLoading(false);
+        setIsAppending(false);
+        if (inFlightKeyRef.current === key) inFlightKeyRef.current = null;
+      }
+    }
+  }, [syncUrl, endRefreshState]);
+
   const triggerSearch = useCallback((newState, immediate = false) => {
+    latestStateRef.current = newState;
+    setLoadMoreError(null);
     syncUrl(newState);
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
@@ -252,6 +346,7 @@ export default function useSearchState() {
       executeSearch(newState);
     } else {
       debounceRef.current = setTimeout(() => {
+        debounceRef.current = null;
         executeSearch(newState);
       }, 500);
     }
@@ -353,16 +448,143 @@ export default function useSearchState() {
   }, [triggerSearch]);
 
   const loadMore = useCallback(() => {
-    setState(prev => {
-      const next = {
-        ...prev,
-        pagination: { ...prev.pagination, offset: prev.pagination.offset + prev.pagination.limit },
-      };
-      syncUrl(next);
-      executeSearch(next, true);
-      return next;
-    });
-  }, [syncUrl, executeSearch]);
+    if (!isReadyRef.current) return;
+    if (isAppendingRef.current || isLoadingRef.current || isRefreshingRef.current) return;
+    const current = latestStateRef.current;
+    const currentFiltersKey = getFiltersKey(current);
+    if (loadedFiltersKeyRef.current !== null && loadedFiltersKeyRef.current !== currentFiltersKey) {
+      return;
+    }
+    const next = {
+      ...current,
+      pagination: { ...current.pagination, offset: current.pagination.offset + current.pagination.limit },
+    };
+    executeSearch(next, true);
+  }, [executeSearch]);
+
+  // Re-fetches every currently loaded page from Supabase (bypassing the cache)
+  // and refreshes the user-skills map. Previous results stay on screen until the
+  // complete new set is ready, so a failure never clears them.
+  const refreshResults = useCallback(async () => {
+    if (!isReadyRef.current) return false;
+    if (isLoadingRef.current || isAppendingRef.current || isRefreshingRef.current) return false;
+
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+
+    const base = latestStateRef.current;
+    const limit = base.pagination.limit;
+    const pages = Math.max(1, Math.floor(base.pagination.offset / limit) + 1);
+    const filtersKey = getFiltersKey(base);
+
+    const myId = ++requestIdRef.current;
+    inFlightKeyRef.current = null;
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    isRefreshingRef.current = true;
+    setIsRefreshing(true);
+    setError(null);
+    setLoadMoreError(null);
+    cacheRef.current.clear();
+    log.info('REFRESH START', { id: myId, pages });
+
+    const skillsPromise = refreshUserSkills();
+
+    try {
+      let rows = [];
+      let more = false;
+      let lastOffset = 0;
+      const pageEntries = [];
+
+      for (let i = 0; i < pages; i++) {
+        const pageState = { ...base, pagination: { ...base.pagination, offset: i * limit } };
+        const data = await executeTalentSearch(pageState, controller.signal);
+        if (myId !== requestIdRef.current) return false;
+
+        const fetched = data || [];
+        more = fetched.length > limit;
+        const display = more ? fetched.slice(0, limit) : fetched;
+        pageEntries.push([generateRequestKey(pageState), { rows: display, hasMore: more }]);
+
+        const seen = new Set(rows.map(r => r.id));
+        rows = rows.concat(display.filter(r => !seen.has(r.id)));
+        lastOffset = i * limit;
+        if (!more) break;
+      }
+
+      const skillMap = await skillsPromise;
+      if (myId !== requestIdRef.current) return false;
+      if (getFiltersKey(latestStateRef.current) !== filtersKey) return false;
+
+      const fetchedAt = Date.now();
+      pageEntries.forEach(([k, d]) => cacheRef.current.set(k, { ...d, fetchedAt }));
+      lastFetchedAtRef.current = fetchedAt;
+      loadedFiltersKeyRef.current = filtersKey;
+
+      if (skillMap) setUserSkillMap(skillMap); // on failure keep the previous mapping
+      setResults(rows);
+      setHasMore(more);
+      setError(null);
+      setLoadMoreError(null);
+      if (lastOffset !== base.pagination.offset) {
+        setState(prev => {
+          if (getFiltersKey(prev) !== filtersKey) return prev;
+          const next = { ...prev, pagination: { ...prev.pagination, offset: lastOffset } };
+          latestStateRef.current = next;
+          syncUrl(next);
+          return next;
+        });
+      }
+      log.info('REFRESH DONE', { id: myId, rows: rows.length });
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError') return false;
+      if (myId !== requestIdRef.current) return false;
+      log.error('REFRESH ERROR', err?.message);
+      setError(err?.message || 'Refresh failed');
+      return false;
+    } finally {
+      if (myId === requestIdRef.current) {
+        isRefreshingRef.current = false;
+        setIsRefreshing(false);
+      }
+    }
+  }, [refreshUserSkills, syncUrl]);
+
+  const retrySearch = useCallback(() => {
+    if (!isReadyRef.current) return;
+    if (isLoadingRef.current || isRefreshingRef.current) return;
+    // Multiple pages are loaded: reload all of them rather than replacing the
+    // list with a single later page.
+    if (latestStateRef.current.pagination.offset > 0) {
+      refreshResults();
+      return;
+    }
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    executeSearch(latestStateRef.current, false);
+  }, [executeSearch, refreshResults]);
+
+  // Automatic refresh when the tab becomes visible again and data is stale.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!isReadyRef.current) return;
+      const last = lastFetchedAtRef.current;
+      if (last == null) return;
+      if (Date.now() - last <= STALE_AFTER_MS) return;
+      refreshResults();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [refreshResults]);
+
+  const retryLoadMore = useCallback(() => {
+    if (!isReadyRef.current) return;
+    if (isAppendingRef.current || isLoadingRef.current) return;
+    loadMore();
+  }, [loadMore]);
 
   const activeFilters = useMemo(() => {
     const chips = [];
@@ -438,8 +660,8 @@ export default function useSearchState() {
 
   const enrichedResults = useMemo(() => {
     if (!isSearchEngineReady) return [];
-    const usm = userSkillMapRef.current;
-    const snm = skillNameMapRef.current;
+    const usm = userSkillMap;
+    const snm = skillNameMap;
     return results.map(profile => ({
       ...profile,
       name: [profile.first_name, profile.last_name].filter(Boolean).join(' ') || 'Unknown',
@@ -476,6 +698,11 @@ export default function useSearchState() {
     refDataErrors,
     retryResource,
     error,
+    loadMoreError,
+    retrySearch,
+    retryLoadMore,
+    refreshResults,
+    isRefreshing,
     hasMore,
     refData: dictionaries,
     skillNameMap,
