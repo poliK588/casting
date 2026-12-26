@@ -12,7 +12,7 @@ const InstagramIcon = ({ size = 16 }) => (
   </svg>
 );
 
-export default function ProfileSummaryCard({ user, editLink, availabilityStatus }) {
+export default function ProfileSummaryCard({ user, editLink, availabilityStatus, availabilityLoadState = 'ready' }) {
   if (!user) return null;
 
   // ── Data Formatting ──
@@ -48,9 +48,20 @@ export default function ProfileSummaryCard({ user, editLink, availabilityStatus 
         <div className="absolute inset-x-0 top-0 h-[35%] z-[5]" style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.65), transparent)' }} />
 
         {/* Top badge row */}
-        <div className="absolute top-2.5 left-2 right-2 z-10 flex items-center justify-between">
-          <StatusBadge status={availabilityStatus || user.status || 'available'} type="availability" />
-          <StatusBadge status={unionBadge} type="union" />
+        <div className="absolute top-2.5 left-2 right-2 z-10 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            {availabilityLoadState === 'ready' && availabilityStatus ? (
+              <StatusBadge status={availabilityStatus} type="availability" />
+            ) : availabilityLoadState === 'error' ? (
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wide text-white/60 max-w-full" title="Availability status unavailable">
+                <span className="w-2 h-2 rounded-full bg-slate-400 flex-shrink-0" />
+                <span className="truncate">Status unavailable</span>
+              </span>
+            ) : null}
+          </div>
+          <div className="flex-shrink-0 max-w-[45%]">
+            <StatusBadge status={unionBadge} type="union" />
+          </div>
         </div>
       </div>
 

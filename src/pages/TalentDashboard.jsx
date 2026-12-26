@@ -4,24 +4,78 @@ import MediaHighlights from '../components/talent/MediaHighlights';
 import ProfileCompletionBanner from '../components/talent/ProfileCompletionBanner';
 import { supabase } from '../services/supabaseClient';
 
+const ROLLING_WINDOW_DAYS = 30;
+
+const formatLocalDate = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const getRolling30DayWindow = (baseDate = new Date()) => {
+  const start = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  const end = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + (ROLLING_WINDOW_DAYS - 1));
+  return {
+    startDate: formatLocalDate(start),
+    endDate: formatLocalDate(end),
+  };
+};
+
+const computeRollingAvailability = (rows, startDate, endDate) => {
+  const byDate = new Map();
+  (rows || []).forEach((row) => {
+    if (!row?.date) return;
+    if (row.date < startDate || row.date > endDate) return;
+    if (row.status === 'busy' || row.status === 'partial') {
+      byDate.set(row.date, row.status);
+    }
+  });
+  let busyDays = 0;
+  let partialDays = 0;
+  byDate.forEach((status) => {
+    if (status === 'busy') busyDays += 1;
+    else if (status === 'partial') partialDays += 1;
+  });
+  const freeDays = Math.max(0, ROLLING_WINDOW_DAYS - busyDays - partialDays);
+  return { freeDays, partialDays, busyDays };
+};
+
 export default function TalentDashboard() {
-  const { profile, completionUser, profileMediaCount } = useOutletContext();
+  const { profile, completionUser, profileMediaCount, availabilityVersion = 0 } = useOutletContext();
   const [submissionsCount, setSubmissionsCount] = useState(0);
   const [invitationsCount, setInvitationsCount] = useState(0);
-  const [daysAvailable, setDaysAvailable] = useState(0);
+  const [todayKey, setTodayKey] = useState(() => formatLocalDate(new Date()));
+  const [availabilityStats, setAvailabilityStats] = useState({
+    status: 'loading',
+    freeDays: null,
+    partialDays: null,
+    busyDays: null,
+  });
 
+  // Track local calendar date rollover (midnight / tab resume)
   useEffect(() => {
-    const fetchDashboardMetrics = async () => {
+    const syncToday = () => {
+      const next = formatLocalDate(new Date());
+      setTodayKey((prev) => (prev === next ? prev : next));
+    };
+    const intervalId = setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Fetch audition KPI counts
+  useEffect(() => {
+    const fetchAuditionMetrics = async () => {
       if (!profile?.id) return;
 
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = String(now.getMonth() + 1).padStart(2, '0');
-      const firstDay = `${year}-${month}-01`;
-      const lastDay = new Date(year, now.getMonth() + 1, 0).getDate();
-      const lastDayStr = `${year}-${month}-${String(lastDay).padStart(2, '0')}`;
-
-      const [subRes, invRes, daysRes] = await Promise.all([
+      const [subRes, invRes] = await Promise.all([
         supabase
           .from('auditions')
           .select('*', { count: 'exact', head: true })
@@ -34,25 +88,46 @@ export default function TalentDashboard() {
           .eq('profile_id', profile.id)
           .eq('type', 'invitation')
           .eq('status', 'active'),
-        supabase
-          .from('talent_availability')
-          .select('*', { count: 'exact', head: true })
-          .eq('talent_id', profile.id)
-          .eq('status', 'busy')
-          .gte('date', firstDay)
-          .lte('date', lastDayStr)
       ]);
 
       setSubmissionsCount(subRes.count || 0);
       setInvitationsCount(invRes.count || 0);
-
-      const daysInMonth = new Date(year, now.getMonth() + 1, 0).getDate();
-      const busyDays = daysRes.count || 0;
-      setDaysAvailable(daysInMonth - busyDays);
     };
 
-    fetchDashboardMetrics();
+    fetchAuditionMetrics();
   }, [profile?.id]);
+
+  // Fetch rolling 30-day availability KPI (today + next 29 local calendar days)
+  useEffect(() => {
+    let active = true;
+    const fetchRollingAvailability = async () => {
+      if (!profile?.id) return;
+
+      const [y, m, d] = todayKey.split('-').map(Number);
+      const { startDate, endDate } = getRolling30DayWindow(new Date(y, m - 1, d));
+
+      const { data, error } = await supabase
+        .from('talent_availability')
+        .select('date, status')
+        .eq('talent_id', profile.id)
+        .gte('date', startDate)
+        .lte('date', endDate);
+
+      if (!active) return;
+
+      if (error) {
+        console.error('Failed to load rolling 30-day availability:', error);
+        setAvailabilityStats({ status: 'error', freeDays: null, partialDays: null, busyDays: null });
+        return;
+      }
+
+      const { freeDays, partialDays, busyDays } = computeRollingAvailability(data, startDate, endDate);
+      setAvailabilityStats({ status: 'ready', freeDays, partialDays, busyDays });
+    };
+
+    fetchRollingAvailability();
+    return () => { active = false; };
+  }, [profile?.id, todayKey, availabilityVersion]);
 
   const displayName = profile?.first_name || 'Talent';
   const now = new Date();
@@ -121,14 +196,44 @@ export default function TalentDashboard() {
             <div className="w-9 h-9 rounded-[10px] flex items-center justify-center bg-purple-500/15 text-purple-400">
               <svg width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" /><path strokeLinecap="round" d="M16 2v4M8 2v4M3 10h18" /></svg>
             </div>
-            <span className="text-xs font-semibold text-purple-300 bg-purple-500/15 px-2 py-0.5 rounded-full">This Month</span>
+            <span className="text-xs font-semibold text-purple-300 bg-purple-500/15 px-2 py-0.5 rounded-full">Next 30 Days</span>
           </div>
           <div>
-            <div className="text-3xl font-bold leading-[1] tracking-[0.01em] text-purple-400">{daysAvailable}</div>
+            <div className="text-3xl font-bold leading-[1] tracking-[0.01em] text-purple-400">
+              {availabilityStats.status === 'ready' ? availabilityStats.freeDays : '—'}
+            </div>
             <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-1">Days Available</div>
+            <div className="text-[10px] font-medium text-slate-400 mt-1 truncate">
+              {availabilityStats.status === 'ready'
+                ? `${availabilityStats.freeDays} Free · ${availabilityStats.partialDays} Partial · ${availabilityStats.busyDays} Busy`
+                : availabilityStats.status === 'error'
+                  ? 'Unable to load'
+                  : 'Loading…'}
+            </div>
           </div>
-          <div className="h-1.5 bg-white/10 rounded-full overflow-hidden mt-auto">
-            <div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-purple-400" style={{ width: `${Math.min((daysAvailable / 31) * 100, 100)}%` }} />
+          <div className="h-1.5 bg-white/10 rounded-full overflow-hidden mt-auto flex">
+            {availabilityStats.status === 'ready' && (
+              <>
+                {availabilityStats.freeDays > 0 && (
+                  <div
+                    className="h-full bg-emerald-400/80 transition-all duration-300"
+                    style={{ width: `${(availabilityStats.freeDays / ROLLING_WINDOW_DAYS) * 100}%` }}
+                  />
+                )}
+                {availabilityStats.partialDays > 0 && (
+                  <div
+                    className="h-full bg-amber-400/80 transition-all duration-300"
+                    style={{ width: `${(availabilityStats.partialDays / ROLLING_WINDOW_DAYS) * 100}%` }}
+                  />
+                )}
+                {availabilityStats.busyDays > 0 && (
+                  <div
+                    className="h-full bg-red-400/80 transition-all duration-300"
+                    style={{ width: `${(availabilityStats.busyDays / ROLLING_WINDOW_DAYS) * 100}%` }}
+                  />
+                )}
+              </>
+            )}
           </div>
         </div>
 

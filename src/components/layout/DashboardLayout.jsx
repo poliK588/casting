@@ -13,6 +13,13 @@ import { AppContext } from '../../context/AppContext';
 import { supabase } from '../../services/supabaseClient';
 import { normalizeProfile } from '../../utils/profileAdapter';
 
+const formatLocalDate = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 export default function DashboardLayout({ type }) {
   const isAdmin = type === 'admin';
   const isTalent = type === 'talent';
@@ -23,7 +30,12 @@ export default function DashboardLayout({ type }) {
   const [profile, setProfile] = useState(null);
   const [privateInfo, setPrivateInfo] = useState(null);
   const [isProfileLoading, setIsProfileLoading] = useState(true);
-  const [availabilityStatus, setAvailabilityStatus] = useState('available');
+  const [todayKey, setTodayKey] = useState(() => formatLocalDate(new Date()));
+  const [todayAvailability, setTodayAvailability] = useState({ status: 'loading', value: null });
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
+  const notifyAvailabilitySaved = useCallback(() => {
+    setAvailabilityVersion((v) => v + 1);
+  }, []);
 
   // ── Fetch logic (uses authUser from context — no redundant auth check) ──
   const loadProfile = useCallback(async () => {
@@ -87,6 +99,52 @@ export default function DashboardLayout({ type }) {
   }, [isTalent, authUser?.id]);
 
   useEffect(() => { loadProfile(); }, [loadProfile]);
+
+  // ── Track local calendar date rollover for today's availability badge ──
+  useEffect(() => {
+    if (!isTalent) return undefined;
+    const syncToday = () => {
+      const next = formatLocalDate(new Date());
+      setTodayKey((prev) => (prev === next ? prev : next));
+    };
+    const intervalId = setInterval(syncToday, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncToday();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isTalent]);
+
+  // ── Fetch today's availability exclusively (independent of browsed calendar month) ──
+  useEffect(() => {
+    if (!isTalent || !profile?.id) return undefined;
+    let active = true;
+    const loadTodayAvailability = async () => {
+      const { data, error } = await supabase
+        .from('talent_availability')
+        .select('status')
+        .eq('talent_id', profile.id)
+        .eq('date', todayKey)
+        .maybeSingle();
+
+      if (!active) return;
+
+      if (error) {
+        console.error("Failed to load today's availability:", error);
+        setTodayAvailability({ status: 'error', value: null });
+        return;
+      }
+
+      const value = data?.status === 'busy' || data?.status === 'partial' ? data.status : 'free';
+      setTodayAvailability({ status: 'ready', value });
+    };
+
+    loadTodayAvailability();
+    return () => { active = false; };
+  }, [isTalent, profile?.id, todayKey, availabilityVersion]);
 
   // ── Callback for child routes to trigger re-fetch after save ──
   const refreshProfile = useCallback(() => {
@@ -167,15 +225,20 @@ export default function DashboardLayout({ type }) {
               </div>
             ) : (
               <>
-                <ProfileSummaryCard user={user} editLink="/talent/profile" availabilityStatus={availabilityStatus} />
-                <AvailabilityCalendar onStatusChange={setAvailabilityStatus} />
+                <ProfileSummaryCard
+                  user={user}
+                  editLink="/talent/profile"
+                  availabilityStatus={todayAvailability.status === 'ready' ? todayAvailability.value : null}
+                  availabilityLoadState={todayAvailability.status}
+                />
+                <AvailabilityCalendar onAvailabilitySaved={notifyAvailabilitySaved} />
               </>
             )}
           </aside>
 
           {/* ── Zone C: Flexible Content Area (single scroll owner) ── */}
           <div className="flex-1 min-h-0 h-full overflow-y-auto scroll-area">
-            <Outlet context={{ profile, privateInfo, refreshProfile, completionUser, profileMediaCount }} />
+            <Outlet context={{ profile, privateInfo, refreshProfile, completionUser, profileMediaCount, availabilityVersion }} />
           </div>
 
         </main>

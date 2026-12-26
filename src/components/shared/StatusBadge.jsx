@@ -2,16 +2,18 @@ import React from 'react';
 
 export default function StatusBadge({ status, type = 'availability' }) {
   if (type === 'availability') {
-    const s = (status || 'available').toLowerCase();
+    if (!status) return null;
+    const s = status.toLowerCase();
     const isAvailable = s === 'available' || s === 'free';
     const isPartial = s === 'partial';
     const dotColor = isAvailable ? 'bg-emerald-500' : isPartial ? 'bg-amber-500' : 'bg-red-500';
     const label = isAvailable ? 'Available' : isPartial ? 'Partial' : 'Busy';
+    const tooltip = isAvailable ? 'Available Today' : isPartial ? 'Partially Available Today' : 'Busy Today';
 
     return (
-      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wide text-white">
-        <span className={`w-2 h-2 rounded-full ${dotColor} animate-pulse`} />
-        {label}
+      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wide text-white min-w-0 max-w-full" title={tooltip}>
+        <span className={`w-2 h-2 rounded-full ${dotColor} animate-pulse flex-shrink-0`} />
+        <span className="truncate">{label}</span>
       </span>
     );
   }
@@ -32,9 +34,9 @@ export default function StatusBadge({ status, type = 'availability' }) {
     );
 
     return (
-      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wide uppercase text-white">
-        {icon}
-        {status || 'Non-Union'}
+      <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wide uppercase text-white max-w-full" title={status || 'Non-Union'}>
+        <span className="flex-shrink-0">{icon}</span>
+        <span className="truncate">{status || 'Non-Union'}</span>
       </span>
     );
   }

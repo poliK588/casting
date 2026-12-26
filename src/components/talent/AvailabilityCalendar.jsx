@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Icon from '../shared/Icon';
 import { useAuth } from '../../context/AuthContext';
-import { getAvailability, calculateOverallStatus } from '../../services/talentService';
+import { getAvailability } from '../../services/talentService';
 import AvailabilityModal from '../modals/AvailabilityModal';
 
-export default function AvailabilityCalendar({ onStatusChange }) {
+export default function AvailabilityCalendar({ onAvailabilitySaved }) {
   const { profile } = useAuth();
   const talentId = profile?.id;
 
@@ -23,13 +23,7 @@ export default function AvailabilityCalendar({ onStatusChange }) {
     const map = {};
     (data || []).forEach(row => { map[row.date] = row.status; });
     setAvailabilityMap(map);
-
-    // Notify parent of overall status
-    if (onStatusChange) {
-      const overall = calculateOverallStatus(map, year, month);
-      onStatusChange(overall);
-    }
-  }, [talentId, year, month, onStatusChange]);
+  }, [talentId, year, month]);
 
   useEffect(() => { loadAvailability(); }, [loadAvailability]);
 
@@ -66,10 +60,7 @@ export default function AvailabilityCalendar({ onStatusChange }) {
   const handleModalSave = (updatedMap) => {
     setAvailabilityMap(updatedMap);
     setIsModalOpen(false);
-    if (onStatusChange) {
-      const overall = calculateOverallStatus(updatedMap, year, month);
-      onStatusChange(overall);
-    }
+    onAvailabilitySaved?.();
   };
 
   return (
@@ -137,6 +128,7 @@ export default function AvailabilityCalendar({ onStatusChange }) {
           month={month}
           initialMap={availabilityMap}
           onSave={handleModalSave}
+          onSaved={onAvailabilitySaved}
           onClose={() => setIsModalOpen(false)}
         />
       )}
