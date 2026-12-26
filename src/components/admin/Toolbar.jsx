@@ -3,10 +3,27 @@ import { AppContext } from '../../context/AppContext';
 import { useSearch } from '../../context/SearchContext';
 import Icon from '../shared/Icon';
 
+function formatResultCounter(loadedCount, totalCount) {
+  const hasConsistentTotal =
+    typeof totalCount === 'number' &&
+    Number.isSafeInteger(totalCount) &&
+    totalCount >= 0 &&
+    totalCount >= loadedCount &&
+    !(loadedCount === 0 && totalCount > 0);
+
+  if (!hasConsistentTotal) {
+    return `Showing ${loadedCount} talent${loadedCount !== 1 ? 's' : ''}`;
+  }
+  if (totalCount === 0) return '0 talents';
+  if (totalCount === 1 && loadedCount === 1) return '1 talent';
+  return `Showing ${loadedCount} of ${totalCount} talents`;
+}
+
 export default function Toolbar() {
-  const { results, refreshResults, isRefreshing, loading, isAppending, isSearchEngineReady } = useSearch();
+  const { results, totalCount, refreshResults, isRefreshing, loading, isAppending, isSearchEngineReady } = useSearch();
   const refreshDisabled = !isSearchEngineReady || loading || isAppending || isRefreshing;
   const { viewMode, setViewMode } = useContext(AppContext);
+  const counterLabel = formatResultCounter(results.length, totalCount);
 
   return (
     <div className="flex items-center justify-between px-5 h-11 border-b border-slate-200 bg-white flex-shrink-0 gap-2">
@@ -15,7 +32,7 @@ export default function Toolbar() {
         <Icon name="chevRight" size={12} color="#cbd5e1" />
         <span className="text-xs font-bold text-slate-700">All Talent</span>
         <span className="ml-1 text-xs text-slate-400 bg-slate-100 rounded-full px-2 py-0.5 flex-shrink-0">
-          {results.length} result{results.length !== 1 ? 's' : ''}
+          {counterLabel}
         </span>
         <button
           type="button"

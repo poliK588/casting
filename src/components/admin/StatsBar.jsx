@@ -4,11 +4,18 @@ import { useSearch } from '../../context/SearchContext';
 import Icon from '../shared/Icon';
 
 export default function StatsBar() {
-  const { results } = useSearch();
+  const { results, totalCount } = useSearch();
   const { shortlist, setShowNewProject } = useContext(AppContext);
 
+  const hasConsistentTotal =
+    typeof totalCount === 'number' &&
+    Number.isSafeInteger(totalCount) &&
+    totalCount >= 0 &&
+    totalCount >= results.length &&
+    !(results.length === 0 && totalCount > 0);
+
   const stats = [
-    { label: 'Results', value: results.length, icon: 'users', color: 'text-navy-700', bg: 'bg-navy-50' },
+    { label: 'Results', value: hasConsistentTotal ? totalCount : '—', icon: 'users', color: 'text-navy-700', bg: 'bg-navy-50' },
     { label: 'Shortlisted', value: shortlist.size, icon: 'starFill', color: 'text-amber-600', bg: 'bg-amber-50' },
   ];
 

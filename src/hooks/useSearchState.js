@@ -21,6 +21,37 @@ const getFiltersKey = (s) =>
     pagination: { limit: s.pagination.limit, offset: 0 },
   });
 
+// Parses total_count from search_talents rows (non-negative safe integer or
+// numeric string). Missing or malformed values return null (unknown, never 0).
+export function parseTotalCount(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function extractTotalCount(rawRows, offset) {
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return offset === 0 ? 0 : null;
+  }
+  return parseTotalCount(rawRows[0]?.total_count);
+}
+
+function stripTotalCount(rows) {
+  return rows.map((row) => {
+    if (!row || !Object.prototype.hasOwnProperty.call(row, 'total_count')) return row;
+    const copy = { ...row };
+    delete copy.total_count;
+    return copy;
+  });
+}
+
 class LRUCache {
   constructor(max = CACHE_MAX) {
     this._max = max;
@@ -149,6 +180,7 @@ export default function useSearchState() {
 
   const [state, setState] = useState(() => urlToState(window.location.search));
   const [results, setResults] = useState([]);
+  const [totalCount, setTotalCount] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [loadMoreError, setLoadMoreError] = useState(null);
@@ -232,6 +264,7 @@ export default function useSearchState() {
         lastFetchedAtRef.current = cached.fetchedAt ?? lastFetchedAtRef.current;
         loadedFiltersKeyRef.current = requestFiltersKey;
         setResults(cached.rows);
+        setTotalCount(cached.totalCount ?? null);
         setHasMore(cached.hasMore);
         isLoadingRef.current = false;
         setLoading(false);
@@ -284,10 +317,16 @@ export default function useSearchState() {
       const rows = data || [];
       const limit = searchState.pagination.limit;
       const moreAvailable = rows.length > limit;
-      const displayRows = moreAvailable ? rows.slice(0, limit) : rows;
+      const displayRows = stripTotalCount(moreAvailable ? rows.slice(0, limit) : rows);
+      const nextTotalCount = append ? null : extractTotalCount(rows, searchState.pagination.offset);
 
       const fetchedAt = Date.now();
-      cacheRef.current.set(key, { rows: displayRows, hasMore: moreAvailable, fetchedAt });
+      cacheRef.current.set(key, {
+        rows: displayRows,
+        hasMore: moreAvailable,
+        totalCount: nextTotalCount,
+        fetchedAt,
+      });
 
       setHasMore(moreAvailable);
       if (append) {
@@ -311,6 +350,7 @@ export default function useSearchState() {
         loadedFiltersKeyRef.current = requestFiltersKey;
         lastFetchedAtRef.current = fetchedAt;
         setResults(displayRows);
+        setTotalCount(nextTotalCount);
         setError(null);
         setLoadMoreError(null);
       }
@@ -496,6 +536,7 @@ export default function useSearchState() {
       let rows = [];
       let more = false;
       let lastOffset = 0;
+      let refreshedTotalCount = null;
       const pageEntries = [];
 
       for (let i = 0; i < pages; i++) {
@@ -504,9 +545,15 @@ export default function useSearchState() {
         if (myId !== requestIdRef.current) return false;
 
         const fetched = data || [];
+        if (i === 0) {
+          refreshedTotalCount = extractTotalCount(fetched, 0);
+        }
         more = fetched.length > limit;
-        const display = more ? fetched.slice(0, limit) : fetched;
-        pageEntries.push([generateRequestKey(pageState), { rows: display, hasMore: more }]);
+        const display = stripTotalCount(more ? fetched.slice(0, limit) : fetched);
+        pageEntries.push([
+          generateRequestKey(pageState),
+          { rows: display, hasMore: more, totalCount: i === 0 ? refreshedTotalCount : null },
+        ]);
 
         const seen = new Set(rows.map(r => r.id));
         rows = rows.concat(display.filter(r => !seen.has(r.id)));
@@ -525,6 +572,7 @@ export default function useSearchState() {
 
       if (skillMap) setUserSkillMap(skillMap); // on failure keep the previous mapping
       setResults(rows);
+      setTotalCount(refreshedTotalCount);
       setHasMore(more);
       setError(null);
       setLoadMoreError(null);
@@ -691,6 +739,7 @@ export default function useSearchState() {
   return {
     state,
     results: enrichedResults,
+    totalCount,
     loading,
     isAppending,
     isSearchEngineReady,
