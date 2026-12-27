@@ -5,20 +5,47 @@ import { SkillTag } from '../shared/UIHelpers';
 import TalentCard from './TalentCard';
 import Icon from '../shared/Icon';
 
+// Neutral, locally rendered person outline (no external requests).
+function PersonOutline({ size, strokeWidth }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#CBD5E1"
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="8" r="3.75" />
+      <path d="M4.5 20.25a7.5 7.5 0 0115 0" />
+    </svg>
+  );
+}
+
 function TalentListRow({ talent: t }) {
   const { shortlist, toggleShortlist, setTalentModal } = useContext(AppContext);
   const inShortlist = shortlist.has(t.id);
-  const [imgErr, setImgErr] = useState(false);
+  const [failedSrc, setFailedSrc] = useState(null);
+
+  // Missing / blank image -> fallback avatar immediately (no onError needed).
+  // Failure is tracked per URL so a new valid URL (e.g. after a refresh) is tried again.
+  const imgSrc = typeof t.img === 'string' && t.img.trim() ? t.img.trim() : null;
+  const showFallback = !imgSrc || failedSrc === imgSrc;
 
   return (
     <div className="talent-card bg-white rounded-xl border border-slate-100 shadow-sm hover:border-slate-200 flex items-center gap-4 px-4 py-3">
-      <img
-        src={imgErr ? `https://ui-avatars.com/api/?name=${encodeURIComponent(t.name)}&background=e8eaff&color=1a237e&size=120&bold=true` : t.img}
-        alt={t.name}
-        loading="lazy"
-        onError={() => setImgErr(true)}
-        className="w-12 h-12 rounded-xl object-cover object-top flex-shrink-0"
-      />
+      {showFallback ? (
+        <div
+          role="img"
+          aria-label={`No photo uploaded for ${t.name}`}
+          className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0"
+          style={{ backgroundColor: '#F1F5F9' }}
+        >
+          <PersonOutline size={22} strokeWidth={1.1} />
+        </div>
+      ) : (
+        <img
+          src={imgSrc}
+          alt={t.name}
+          loading="lazy"
+          onError={() => setFailedSrc(imgSrc)}
+          className="w-12 h-12 rounded-xl object-cover object-top flex-shrink-0"
+        />
+      )}
       <div className="flex-1 min-w-0 grid items-center gap-4" style={{ gridTemplateColumns: '1.5fr 1.5fr 1fr 1fr' }}>
         <div className="min-w-0">
           <p className="text-sm font-bold text-slate-800 truncate">{t.name}</p>

@@ -6,7 +6,7 @@ import { TALENT_OPTIONS } from '../../constants/talentOptions';
 import { VEHICLE_MAKES, VEHICLE_COLORS } from '../../constants/vehicleOptions';
 import { CITY_OPTIONS } from '../../constants/locations';
 import { supabase } from '../../services/supabaseClient';
-import { hasValidProfileImage, createPrimaryPhotoClaim, promoteToPrimaryProfilePhoto } from '../../utils/profilePhoto';
+import { hasValidProfileImage, createPrimaryPhotoClaim, promoteToPrimaryProfilePhoto, isValidProfileImage } from '../../utils/profilePhoto';
 import { useAuth } from '../../context/AuthContext';
 import { AppContext } from '../../context/AppContext';
 
@@ -751,6 +751,9 @@ export default function TalentProfileForm({
     }
   };
 
+  // Advisory only: a valid profile photo never blocks saving (enforced later in search layer).
+  const hasValidProfilePhoto = (mediaItems || []).some((m) => isValidProfileImage(m, authProfile?.id));
+
   const validate = (targetForm = form) => {
     const e = {};
     const latinOnly = /^[a-zA-Z\s\-']+$/;
@@ -759,6 +762,8 @@ export default function TalentProfileForm({
     if (!targetForm.last_name?.trim()) e.last_name = 'Last name required';
     else if (!latinOnly.test(targetForm.last_name)) e.last_name = 'Latin characters only (A-Z, spaces, hyphens)';
     if (!targetForm.birth_date) e.birth_date = 'Date of birth required';
+    if (!String(targetForm.gender ?? '').trim()) e.gender = 'Gender required';
+    if (!String(targetForm.city ?? '').trim()) e.city = 'City required';
     if (!priv.phone?.trim()) e.phone = 'Phone number required';
 
     const checkInt = (val, { min, max, label }) => {
@@ -905,6 +910,9 @@ export default function TalentProfileForm({
             </label>
           </div>
           <p className="text-xs text-slate-500 mt-3">Max 5 photos (5MB each) · 2 videos (50MB each). First photo becomes your profile avatar.</p>
+          <p id="media-photo-requirement" className={`text-xs mt-1.5 ${hasValidProfilePhoto ? 'text-slate-500' : 'text-amber-400/80'}`}>
+            <span className="text-red-400">*</span> At least one profile photo is required to appear in casting search results.
+          </p>
         </Block>
 
         {/* ── Block 1: Identity ── */}
@@ -916,7 +924,7 @@ export default function TalentProfileForm({
             <Field label={<>Last Name <span className="text-red-400">*</span></>} error={validationErrors.last_name}>
               <input required name="last_name" className={inputCls(validationErrors.last_name)} placeholder="Last" value={form.last_name || ''} onChange={handleChange} />
             </Field>
-            <PortalSelect label="Gender" value={form.gender} onChange={v => set('gender', v)} options={TALENT_OPTIONS.GENDER} />
+            <PortalSelect id="field-gender" label={<>Gender <span className="text-red-400">*</span></>} error={validationErrors.gender} value={form.gender} onChange={v => set('gender', v)} options={TALENT_OPTIONS.GENDER} />
             <Field label={<>Date of Birth <span className="text-red-400">*</span></>} error={validationErrors.birth_date}>
               <input required id="field-birth_date" name="birth_date" type="date" className={inputCls(validationErrors.birth_date)} value={form.birth_date || ''} onChange={handleChange} />
             </Field>
@@ -987,7 +995,7 @@ export default function TalentProfileForm({
         {/* ── Block 4: Professional & Location ── */}
         <Block title="Professional & Location" icon="folder">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <PortalSelect id="field-city" label="City" value={form.city} onChange={v => set('city', v)} options={CITY_OPTIONS} placeholder="Select your city" />
+            <PortalSelect id="field-city" label={<>City <span className="text-red-400">*</span></>} error={validationErrors.city} value={form.city} onChange={v => set('city', v)} options={CITY_OPTIONS} placeholder="Select your city" />
             <PortalSelect label="Province" value={form.province} onChange={v => set('province', v)} options={TALENT_OPTIONS.PROVINCES} />
             <Field label="Contact Email">
               <input name="contact_email" type="email" className={inputCls()} placeholder="email@example.com" value={form.contact_email || ''} onChange={handleChange} />

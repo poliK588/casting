@@ -140,6 +140,8 @@ export const profileGuard = {
   validate(profile) {
     if (!profile?.auth_id) return { valid: false, error: 'MISSING_AUTH_ID' };
     if (!profile.first_name || !profile.last_name) return { valid: false, error: 'NAME_REQUIRED' };
+    if (!String(profile.gender ?? '').trim()) return { valid: false, error: 'GENDER_REQUIRED' };
+    if (!String(profile.city ?? '').trim()) return { valid: false, error: 'CITY_REQUIRED' };
     return { valid: true };
   }
 };

@@ -171,7 +171,9 @@ export default function TalentProfilePage() {
       const validation = profileGuard.validate(normalizedPub);
       if (!validation.valid) {
         let errMsg = 'Invalid profile data.';
-        if (validation.error === 'NAME_REQUIRED') errMsg = 'Please provide either a First or Last name.';
+        if (validation.error === 'NAME_REQUIRED') errMsg = 'Both First Name and Last Name are required.';
+        if (validation.error === 'GENDER_REQUIRED') errMsg = 'Gender is required.';
+        if (validation.error === 'CITY_REQUIRED') errMsg = 'City is required.';
         if (validation.error === 'MISSING_AUTH_ID') errMsg = 'Authentication ID missing. Try logging in again.';
         throw new Error(errMsg);
       }

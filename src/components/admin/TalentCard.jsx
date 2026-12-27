@@ -3,10 +3,27 @@ import { AppContext } from '../../context/AppContext';
 import { StatusBadge, UnionBadge, SkillTag } from '../shared/UIHelpers';
 import Icon from '../shared/Icon';
 
+// Neutral, locally rendered person outline (no external requests).
+function PersonOutline({ size, strokeWidth }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#CBD5E1"
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="8" r="3.75" />
+      <path d="M4.5 20.25a7.5 7.5 0 0115 0" />
+    </svg>
+  );
+}
+
 export default function TalentCard({ talent: t }) {
   const { shortlist, toggleShortlist, setTalentModal } = useContext(AppContext);
   const inShortlist = shortlist.has(t.id);
-  const [imgErr, setImgErr] = useState(false);
+  const [failedSrc, setFailedSrc] = useState(null);
+
+  // Missing / blank image -> fallback avatar immediately (no onError needed).
+  // A broken URL falls back once; failure is tracked per URL so a new valid URL
+  // (e.g. after a refresh) is tried again.
+  const imgSrc = typeof t.img === 'string' && t.img.trim() ? t.img.trim() : null;
+  const showFallback = !imgSrc || failedSrc === imgSrc;
 
   const skills = t.skillNames || [];
 
@@ -14,13 +31,27 @@ export default function TalentCard({ talent: t }) {
     <div className="talent-card bg-white rounded-2xl border border-slate-100 overflow-hidden shadow-sm hover:border-slate-200 flex flex-col cursor-default">
       {/* Headshot */}
       <div className="relative overflow-hidden group" style={{ aspectRatio: '3/4' }}>
-        <img
-          src={imgErr ? `https://ui-avatars.com/api/?name=${encodeURIComponent(t.name)}&background=e8eaff&color=1a237e&size=400&bold=true` : t.img}
-          alt={t.name}
-          loading="lazy"
-          onError={() => setImgErr(true)}
-          className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-        />
+        {showFallback ? (
+          <div
+            role="img"
+            aria-label={`No photo uploaded for ${t.name}`}
+            className="w-full h-full flex flex-col items-center justify-center"
+            style={{ backgroundColor: '#F1F5F9' }}
+          >
+            <PersonOutline size={72} strokeWidth={0.7} />
+            <span style={{ marginTop: 12, fontSize: 12, fontWeight: 500, color: '#64748B' }}>
+              No photo uploaded
+            </span>
+          </div>
+        ) : (
+          <img
+            src={imgSrc}
+            alt={t.name}
+            loading="lazy"
+            onError={() => setFailedSrc(imgSrc)}
+            className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
 
         {/* Top badges */}
