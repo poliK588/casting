@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '../services/supabaseClient';
 import { executeTalentSearch } from '../services/talentService';
-import { stateToUrl, urlToState, generateRequestKey, DEFAULT_STATE, HEIGHT_DEFAULT_RANGE, normalizeVehicle } from '../utils/queryCompiler';
+import { stateToUrl, urlToState, generateRequestKey, DEFAULT_STATE, HEIGHT_DEFAULT_RANGE, normalizeVehicle, DEFAULT_ELIGIBILITY, normalizeEligibility } from '../utils/queryCompiler';
 
 const __DEV__ = import.meta.env.DEV;
 const log = {
@@ -436,6 +436,20 @@ export default function useSearchState() {
     });
   }, [triggerSearch]);
 
+  const setEligibility = useCallback((value) => {
+    const normalized = normalizeEligibility(value);
+    setState(prev => {
+      if (normalizeEligibility(prev.eligibility) === normalized) return prev;
+      const next = {
+        ...prev,
+        eligibility: normalized,
+        pagination: { ...prev.pagination, offset: 0 },
+      };
+      triggerSearch(next, true);
+      return next;
+    });
+  }, [triggerSearch]);
+
   const toggleFacet = useCallback((facetKey, value) => {
     setState(prev => {
       const currentValues = prev.facets[facetKey] || [];
@@ -638,6 +652,16 @@ export default function useSearchState() {
     const chips = [];
     const s = state;
 
+    const elig = normalizeEligibility(s.eligibility);
+    if (elig !== DEFAULT_ELIGIBILITY) {
+      const eligLabel = elig === 'eligible' ? 'Ready for Casting' : 'Incomplete';
+      chips.push({
+        key: 'eligibility',
+        label: `Profile Status: ${eligLabel}`,
+        remove: () => setEligibility(DEFAULT_ELIGIBILITY),
+      });
+    }
+
     if (s.search && s.search.length >= 2) {
       chips.push({ key: 'search', label: `"${s.search}"`, remove: () => setSearch('') });
     }
@@ -704,7 +728,7 @@ export default function useSearchState() {
     }
 
     return chips;
-  }, [state, dictionaries, setSearch, setAgeRange, setHeightRange, setWeightRange, setDates, toggleFacet, setVehicleFilter]);
+  }, [state, dictionaries, setEligibility, setSearch, setAgeRange, setHeightRange, setWeightRange, setDates, toggleFacet, setVehicleFilter]);
 
   const enrichedResults = useMemo(() => {
     if (!isSearchEngineReady) return [];
@@ -760,6 +784,7 @@ export default function useSearchState() {
     setHeightRange,
     setWeightRange,
     setDates,
+    setEligibility,
     toggleFacet,
     setVehicleFilter,
     clearFilters,

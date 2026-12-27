@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useSearch } from '../../context/SearchContext';
-import { HEIGHT_DEFAULT_RANGE, VEHICLE_YEAR_MIN, VEHICLE_YEAR_MAX, normalizeVehicle } from '../../utils/queryCompiler';
+import { HEIGHT_DEFAULT_RANGE, VEHICLE_YEAR_MIN, VEHICLE_YEAR_MAX, normalizeVehicle, DEFAULT_ELIGIBILITY, normalizeEligibility } from '../../utils/queryCompiler';
 import { AVAILABILITY_OPTIONS, PROVINCES_OPTIONS } from '../../constants/talentOptions';
 import { CITY_OPTIONS } from '../../constants/locations';
 import { VEHICLE_MAKES, VEHICLE_COLORS } from '../../constants/vehicleOptions';
@@ -42,6 +42,11 @@ const TRI_STATE_OPTIONS = [
   { label: 'Yes', value: true },
   { label: 'No', value: false },
 ];
+const PROFILE_STATUS_OPTIONS = [
+  { label: 'All Profiles', value: 'all' },
+  { label: 'Ready for Casting', value: 'eligible' },
+  { label: 'Incomplete', value: 'incomplete' },
+];
 
 // ── Reusable subcomponents (outside main component to prevent remounts) ──
 
@@ -77,6 +82,22 @@ const CheckRow = ({ label, checked, onChange, disabled }) => (
   <label className={`flex items-center gap-2.5 group py-0.5 ${!disabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
     <input type="checkbox" className="custom-cb" checked={checked} onChange={onChange} disabled={disabled} />
     <span className="text-[13px] text-slate-600 group-hover:text-slate-900 transition-colors flex-1">{label}</span>
+  </label>
+);
+
+const RadioRow = ({ name, label, checked, onChange, disabled }) => (
+  <label className={`flex items-center gap-2.5 group py-0.5 ${!disabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}>
+    <input
+      type="radio"
+      name={name}
+      checked={checked}
+      onChange={onChange}
+      disabled={disabled}
+      className="w-3.5 h-3.5 accent-navy-700 cursor-pointer disabled:cursor-not-allowed"
+    />
+    <span className={`text-[13px] transition-colors flex-1 ${checked ? 'text-slate-900 font-semibold' : 'text-slate-600 group-hover:text-slate-900'}`}>
+      {label}
+    </span>
   </label>
 );
 
@@ -136,7 +157,7 @@ const parseYearInput = (raw) => {
 export default function FilterPanel({ activeGroup }) {
   const {
     state, setSearch, setAgeRange, setHeightRange, setWeightRange,
-    setDates, toggleFacet, setVehicleFilter, clearFilters, activeFilters,
+    setDates, setEligibility, toggleFacet, setVehicleFilter, clearFilters, activeFilters,
     refData, isSearchEngineReady, refDataState, refDataErrors, retryResource,
   } = useSearch();
 
@@ -158,10 +179,11 @@ export default function FilterPanel({ activeGroup }) {
     const rangeActive = (key, defaults) => (s.range?.[key]?.[0] !== defaults[0] || s.range?.[key]?.[1] !== defaults[1]) ? 1 : 0;
     const facetCount = (key) => (f[key] || []).length;
     const dateCount = (s.dates?.exact || (s.dates?.from && s.dates?.to)) ? 1 : 0;
+    const eligActive = normalizeEligibility(s.eligibility) !== DEFAULT_ELIGIBILITY ? 1 : 0;
     const veh = normalizeVehicle(s.vehicle);
     return {
       search: (s.search && s.search.length >= 2) ? 1 : 0,
-      verification: facetCount('verification_status'),
+      verification: eligActive + facetCount('verification_status'),
       availability: facetCount('availability'),
       dates: dateCount,
       age: rangeActive('age', [18, 65]),
@@ -255,9 +277,29 @@ export default function FilterPanel({ activeGroup }) {
         {(isVerification || showAll) && (<>
         {/* ── Verification ── */}
         <Section id="verification" title="Verification" isOpen={open.verification} onToggle={toggle} count={counts.verification}>
-          <div className="flex flex-col gap-1">
-            <CheckRow label="Verified" checked={state.facets.verification_status?.includes('verified')} onChange={() => toggleFacet('verification_status', 'verified')} disabled={dis} />
-            <CheckRow label="Unverified" checked={state.facets.verification_status?.includes('unverified')} onChange={() => toggleFacet('verification_status', 'unverified')} disabled={dis} />
+          <div className="space-y-3">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Profile Status</p>
+              <div className="flex flex-col gap-1" role="radiogroup" aria-label="Profile Status">
+                {PROFILE_STATUS_OPTIONS.map(opt => (
+                  <RadioRow
+                    key={opt.value}
+                    name="admin-profile-status"
+                    label={opt.label}
+                    checked={normalizeEligibility(state.eligibility) === opt.value}
+                    onChange={() => setEligibility(opt.value)}
+                    disabled={dis}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="border-t border-slate-100 pt-2.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Verification</p>
+              <div className="flex flex-col gap-1">
+                <CheckRow label="Verified" checked={state.facets.verification_status?.includes('verified')} onChange={() => toggleFacet('verification_status', 'verified')} disabled={dis} />
+                <CheckRow label="Unverified" checked={state.facets.verification_status?.includes('unverified')} onChange={() => toggleFacet('verification_status', 'unverified')} disabled={dis} />
+              </div>
+            </div>
           </div>
         </Section>
         </>)}

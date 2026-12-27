@@ -1,5 +1,5 @@
 const CACHE_VERSION = 'v2.1';
-const isDev = import.meta.env.DEV || process.env.NODE_ENV === 'development';
+const isDev = import.meta.env?.DEV || process.env.NODE_ENV === 'development';
 let lastLogTime = 0;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -77,6 +77,16 @@ export const normalizeVehicle = (vehicle) => {
 const triStateToUrl = (v) => (v === true ? 'yes' : v === false ? 'no' : null);
 const triStateFromUrl = (v) => (v === 'yes' ? true : v === 'no' ? false : null);
 
+// ── Profile Status / Casting Search Eligibility (Admin) ──
+export const ELIGIBILITY_VALUES = ['all', 'eligible', 'incomplete'];
+export const DEFAULT_ELIGIBILITY = 'all';
+
+export const normalizeEligibility = (val) => {
+  if (typeof val !== 'string') return DEFAULT_ELIGIBILITY;
+  const trimmed = val.trim().toLowerCase();
+  return ELIGIBILITY_VALUES.includes(trimmed) ? trimmed : DEFAULT_ELIGIBILITY;
+};
+
 export const FACET_SCHEMA = {
   gender: { type: 'string', rpc: 'p_gender', url: 'gender' },
   hair_color: { type: 'string', rpc: 'p_hair_color', url: 'hair_c' },
@@ -108,6 +118,7 @@ export const DEFAULT_STATE = {
   dates: { exact: null, from: null, to: null, window_days: 7 },
   facets: Object.keys(FACET_SCHEMA).reduce((acc, key) => ({ ...acc, [key]: [] }), {}),
   vehicle: { has_vehicle: null, model: '', year_min: null, year_max: null, has_photo: null },
+  eligibility: DEFAULT_ELIGIBILITY,
   pagination: { limit: 50, offset: 0 },
 };
 
@@ -130,6 +141,7 @@ export const normalizeState = (state) => {
     },
     facets: {},
     vehicle: normalizeVehicle(s.vehicle),
+    eligibility: normalizeEligibility(s.eligibility),
     pagination: {
       limit: toInt(s.pagination?.limit, DEFAULT_STATE.pagination.limit),
       offset: toInt(s.pagination?.offset, DEFAULT_STATE.pagination.offset),
@@ -189,7 +201,7 @@ const runSchemaDiagnostics = (state, compiledParams) => {
 
 export function compileSearchParams(state, { mode = 'public' } = {}) {
   const safeState = normalizeState(state);
-  const { search, range, facets, dates, pagination, vehicle } = safeState;
+  const { search, range, facets, dates, pagination, vehicle, eligibility } = safeState;
 
   // ── Availability: map UI labels → RPC values (do NOT mutate safeState) ──
   const rawAvailability = facets.availability || [];
@@ -249,6 +261,12 @@ export function compileSearchParams(state, { mode = 'public' } = {}) {
     params[config.rpc] = arr.length > 0 ? arr : null;
   });
 
+  // Explicitly send p_eligibility for Admin searches (including 'all'), since
+  // the database default is 'eligible'. Omit for non-admin / public mode.
+  if (mode === 'admin') {
+    params.p_eligibility = eligibility;
+  }
+
   runSchemaDiagnostics(state, params);
 
   return params;
@@ -293,6 +311,10 @@ export function stateToUrl(state) {
   if (vehicle.year_max !== null) params.set('v_ymax', String(vehicle.year_max));
   const hasPhotoUrl = triStateToUrl(vehicle.has_photo);
   if (hasPhotoUrl) params.set('v_photo', hasPhotoUrl);
+
+  if (safeState.eligibility !== DEFAULT_ELIGIBILITY) {
+    params.set('elig', safeState.eligibility);
+  }
 
   const str = params.toString();
   return str ? `?${str}` : '';
@@ -340,6 +362,8 @@ export function urlToState(searchString) {
     has_photo: triStateFromUrl(params.get('v_photo')),
   };
 
+  state.eligibility = normalizeEligibility(params.get('elig'));
+
   return normalizeState(state);
 }
 
@@ -370,6 +394,7 @@ export function generateRequestKey(state, mode = 'admin') {
       y1: safeState.vehicle.year_max,
       hp: safeState.vehicle.has_photo,
     },
+    elig: mode === 'admin' ? safeState.eligibility : null,
     lim: safeState.pagination.limit,
     off: safeState.pagination.offset,
   };
