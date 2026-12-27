@@ -1,6 +1,9 @@
-import React, { createContext, useState, useCallback } from 'react';
+import React, { createContext, useState, useCallback, useRef, useEffect } from 'react';
 
 export const AppContext = createContext();
+
+// Auto-dismiss duration per toast type (ms).
+const TOAST_DURATIONS = { success: 3000, warning: 5000, error: 6000 };
 
 /**
  * AppProvider — Pure UI state context.
@@ -18,9 +21,27 @@ export function AppProvider({ children }) {
 
   const [toast, setToast] = useState(null);
 
-  const showToast = useCallback((msg) => {
-    setToast({ msg });
-    setTimeout(() => setToast(null), 3000);
+  const toastTimerRef = useRef(null);
+
+  // showToast(message, type = 'success') — type: 'success' | 'warning' | 'error'.
+  // Unknown/omitted types fall back to 'success' so legacy showToast(message)
+  // callers keep working unchanged.
+  const showToast = useCallback((msg, type = 'success') => {
+    const safeType = Object.prototype.hasOwnProperty.call(TOAST_DURATIONS, type) ? type : 'success';
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ msg, type: safeType });
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, TOAST_DURATIONS[safeType]);
+  }, []);
+
+  // Clear any pending dismissal timer on unmount.
+  useEffect(() => () => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
   }, []);
 
   const toggleShortlist = useCallback((id) => {

@@ -2,6 +2,7 @@ import React, { useState, useRef, useContext } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { AppContext } from '../context/AppContext';
 import { supabase } from '../services/supabaseClient';
+import { hasValidProfileImage, createPrimaryPhotoClaim, promoteToPrimaryProfilePhoto } from '../utils/profilePhoto';
 
 /* ─── Constants ─── */
 const LIMITS   = { image: 5, video: 2, audio: 3 };
@@ -139,6 +140,20 @@ const AddCard = ({ disabled, uploading, label, onAdd }) => (
   </button>
 );
 
+/* ─── Batch upload notification (one consolidated toast per batch) ─── */
+const pluralFiles = (n) => `${n} file${n === 1 ? '' : 's'}`;
+const buildBatchToast = ({ total, saved, promotionFailed, refreshFailed }) => {
+  const failed = total - saved;
+  if (saved === 0) return { msg: 'Upload failed. Please try again.', type: 'error' };
+  const notes = [];
+  if (failed > 0) notes.push(`${saved} of ${total} files uploaded. ${pluralFiles(failed)} failed.`);
+  else if (promotionFailed || refreshFailed) notes.push(`${pluralFiles(saved)} uploaded.`);
+  if (promotionFailed) notes.push('A photo was saved but could not be set as primary. You can set it manually from your gallery.');
+  if (refreshFailed) notes.push('Files were saved, but the gallery could not refresh. Please refresh the page.');
+  if (notes.length === 0) return { msg: `${pluralFiles(saved)} uploaded!`, type: 'success' };
+  return { msg: notes.join(' '), type: 'warning' };
+};
+
 /* ═══════════════════════════════════════
    Main Page
 ═══════════════════════════════════════ */
@@ -165,13 +180,13 @@ export default function TalentMediaPage() {
     const current = counts[tab].length;
     const limit = LIMITS[typeKey];
     if (current + files.length > limit) {
-      showToast?.(`Max ${limit} ${typeKey} files. You have ${current}.`);
+      showToast?.(`Max ${limit} ${typeKey} files. You have ${current}.`, 'warning');
       e.target.value = ''; return;
     }
     for (const f of files) {
       const k = f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : 'image';
       if (f.size > MAX_SIZES[k]) {
-        showToast?.(`${f.name} exceeds size limit.`);
+        showToast?.(`${f.name} exceeds size limit.`, 'error');
         e.target.value = ''; return;
       }
     }
@@ -180,8 +195,13 @@ export default function TalentMediaPage() {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.user) throw new Error('Not authenticated');
       if (!profileId) throw new Error('Profile not found.');
-      const isEmpty = !(mediaItems || []).length;
-      await Promise.all(files.map(async (file, idx) => {
+      // Primary-photo eligibility is based on existing VALID profile images only
+      // (never on gallery size, videos, audio or vehicle photos).
+      const primaryClaim = createPrimaryPhotoClaim(
+        await hasValidProfileImage(supabase, profileId, mediaItems)
+      );
+      // Settle every file independently so one failure never discards the others.
+      const settled = await Promise.allSettled(files.map(async (file, idx) => {
         const ext  = file.name.split('.').pop().toLowerCase();
         const safe = (profile.first_name || 'media').toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 15);
         const path = `portfolio/${session.user.id}/${Date.now()}_${idx}_${safe}.${ext}`;
@@ -200,8 +220,7 @@ export default function TalentMediaPage() {
           mediaUrl = publicUrl;
         }
 
-        const isPrimary = isEmpty && idx === 0 && mType === 'image';
-        const { error: dbErr } = await supabase.from('media').insert({
+        const { data: inserted, error: dbErr } = await supabase.from('media').insert({
           profile_id: profileId,
           url: mediaUrl,
           storage_path: path,
@@ -214,17 +233,57 @@ export default function TalentMediaPage() {
           mime_type: file.type || null,
           original_filename: file.name || null,
           file_size_bytes: file.size || null,
-          is_primary: isPrimary,
+          is_primary: false,
           display_order: (mediaItems?.length || 0) + idx,
-        });
+        }).select('id').single();
         if (dbErr) throw dbErr;
-        if (isPrimary) await supabase.from('profiles').update({ image_url: mediaUrl }).eq('id', profileId);
+
+        // First successfully stored profile image (when no valid image exists)
+        // becomes primary and syncs profiles.image_url. A promotion problem never
+        // turns a saved file into a failed upload.
+        let promotionFailed = false;
+        if (mType === 'image' && primaryClaim.tryClaim()) {
+          let promo;
+          try {
+            promo = inserted?.id
+              ? await promoteToPrimaryProfilePhoto(supabase, { profileId, mediaId: inserted.id, url: mediaUrl })
+              : { ok: false, error: new Error('Inserted media id unavailable') };
+          } catch (promoErr) {
+            promo = { ok: false, error: promoErr };
+          }
+          if (!promo.ok) {
+            primaryClaim.release();
+            promotionFailed = true;
+            console.warn('Automatic primary photo assignment failed:', promo.error?.message);
+          }
+        }
+        return { promotionFailed };
       }));
-      await refreshProfile();
-      showToast?.(`${files.length} file${files.length > 1 ? 's' : ''} uploaded!`);
+
+      const savedResults = settled.filter(r => r.status === 'fulfilled');
+      settled.forEach(r => { if (r.status === 'rejected') console.error('Upload error:', r.reason); });
+
+      // Refresh exactly once whenever at least one file was saved.
+      let refreshFailed = false;
+      if (savedResults.length > 0) {
+        try {
+          if ((await refreshProfile()) === false) refreshFailed = true;
+        } catch (refreshErr) {
+          refreshFailed = true;
+          console.error('Gallery refresh after upload failed:', refreshErr);
+        }
+      }
+
+      const { msg, type } = buildBatchToast({
+        total: files.length,
+        saved: savedResults.length,
+        promotionFailed: savedResults.some(r => r.value.promotionFailed),
+        refreshFailed,
+      });
+      showToast?.(msg, type);
     } catch (err) {
       console.error('Upload error:', err);
-      showToast?.('Upload failed: ' + err.message);
+      showToast?.('Upload failed: ' + err.message, 'error');
     } finally {
       setUploading(false);
       e.target.value = '';
