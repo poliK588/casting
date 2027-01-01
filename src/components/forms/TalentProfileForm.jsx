@@ -95,7 +95,8 @@ export default function TalentProfileForm({
   initialData = {}, privateData = {},
   skillOptions = [], langOptions = [], ethOptions = [],
   vehicles = [], onVehicleAdded,
-  onSubmit, isSubmitting, errorMsg, hideCancel, onCancel
+  onSubmit, isSubmitting, errorMsg, hideCancel, onCancel,
+  allowPartialSave = false, onDraftChange
 }) {
   const { refreshProfile, mediaItems, profile: authProfile } = useAuth();
   const { showToast } = useContext(AppContext);
@@ -121,6 +122,8 @@ export default function TalentProfileForm({
   });
 
   const [priv, setPriv] = useState({ phone: '', street_address: '', unit_number: '', postal_code: '' });
+  // Last successfully saved private values (Discard Changes restores these)
+  const [initialPrivSnapshot, setInitialPrivSnapshot] = useState({ phone: '', street_address: '', unit_number: '', postal_code: '' });
   const [validationErrors, setValidationErrors] = useState({});
   const [uploading, setUploading] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
@@ -169,9 +172,19 @@ export default function TalentProfileForm({
 
   useEffect(() => {
     if (privateData && Object.keys(privateData).length > 0) {
-      setPriv(prev => ({ ...prev, ...privateData }));
+      setPriv(prev => {
+        const merged = { ...prev, ...privateData };
+        setInitialPrivSnapshot({ ...merged });
+        return merged;
+      });
     }
   }, [privateData]);
+
+  // Live draft feedback (Profile page only). onDraftChange must be a stable callback.
+  useEffect(() => {
+    if (!onDraftChange) return;
+    onDraftChange({ form, priv, snapshot: initialSnapshot, privSnapshot: initialPrivSnapshot });
+  }, [form, priv, initialSnapshot, initialPrivSnapshot, onDraftChange]);
 
   // ── Unified state setter ──
   const set = (key, val) => {
@@ -214,6 +227,8 @@ export default function TalentProfileForm({
   const handleDiscard = () => {
     if (initialSnapshot) {
       setForm(initialSnapshot);
+      setPriv({ ...initialPrivSnapshot });
+      setValidationErrors({});
       setIsDirty(false);
     }
   };
@@ -757,14 +772,16 @@ export default function TalentProfileForm({
   const validate = (targetForm = form) => {
     const e = {};
     const latinOnly = /^[a-zA-Z\s\-']+$/;
-    if (!targetForm.first_name?.trim()) e.first_name = 'First name required';
+    // Partial (draft) saving relaxes only the "required" checks; populated values are still validated.
+    const strict = !allowPartialSave;
+    if (!targetForm.first_name?.trim()) { if (strict) e.first_name = 'First name required'; }
     else if (!latinOnly.test(targetForm.first_name)) e.first_name = 'Latin characters only (A-Z, spaces, hyphens)';
-    if (!targetForm.last_name?.trim()) e.last_name = 'Last name required';
+    if (!targetForm.last_name?.trim()) { if (strict) e.last_name = 'Last name required'; }
     else if (!latinOnly.test(targetForm.last_name)) e.last_name = 'Latin characters only (A-Z, spaces, hyphens)';
-    if (!targetForm.birth_date) e.birth_date = 'Date of birth required';
-    if (!String(targetForm.gender ?? '').trim()) e.gender = 'Gender required';
-    if (!String(targetForm.city ?? '').trim()) e.city = 'City required';
-    if (!priv.phone?.trim()) e.phone = 'Phone number required';
+    if (strict && !targetForm.birth_date) e.birth_date = 'Date of birth required';
+    if (strict && !String(targetForm.gender ?? '').trim()) e.gender = 'Gender required';
+    if (strict && !String(targetForm.city ?? '').trim()) e.city = 'City required';
+    if (strict && !priv.phone?.trim()) e.phone = 'Phone number required';
 
     const checkInt = (val, { min, max, label }) => {
       if (val === '' || val === null || val === undefined) return null;
@@ -820,6 +837,7 @@ export default function TalentProfileForm({
       setIsSaved(true);
       setIsDirty(false);
       setInitialSnapshot({ ...formToSubmit });
+      setInitialPrivSnapshot({ ...priv });
       setTimeout(() => setIsSaved(false), 3000);
     } catch (err) {
       // parent handles
@@ -919,14 +937,14 @@ export default function TalentProfileForm({
         <Block title="Identity" icon="user">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             <Field label={<>First Name <span className="text-red-400">*</span></>} error={validationErrors.first_name}>
-              <input required name="first_name" className={inputCls(validationErrors.first_name)} placeholder="First" value={form.first_name || ''} onChange={handleChange} />
+              <input required={!allowPartialSave} id="field-first_name" name="first_name" className={inputCls(validationErrors.first_name)} placeholder="First" value={form.first_name || ''} onChange={handleChange} />
             </Field>
             <Field label={<>Last Name <span className="text-red-400">*</span></>} error={validationErrors.last_name}>
-              <input required name="last_name" className={inputCls(validationErrors.last_name)} placeholder="Last" value={form.last_name || ''} onChange={handleChange} />
+              <input required={!allowPartialSave} id="field-last_name" name="last_name" className={inputCls(validationErrors.last_name)} placeholder="Last" value={form.last_name || ''} onChange={handleChange} />
             </Field>
             <PortalSelect id="field-gender" label={<>Gender <span className="text-red-400">*</span></>} error={validationErrors.gender} value={form.gender} onChange={v => set('gender', v)} options={TALENT_OPTIONS.GENDER} />
             <Field label={<>Date of Birth <span className="text-red-400">*</span></>} error={validationErrors.birth_date}>
-              <input required id="field-birth_date" name="birth_date" type="date" className={inputCls(validationErrors.birth_date)} value={form.birth_date || ''} onChange={handleChange} />
+              <input required={!allowPartialSave} id="field-birth_date" name="birth_date" type="date" className={inputCls(validationErrors.birth_date)} value={form.birth_date || ''} onChange={handleChange} />
             </Field>
             <Field label="Age Range (auto)">
               <div className={`${inputCls()} flex items-center bg-white/5 cursor-not-allowed text-slate-400`}>
@@ -1238,7 +1256,7 @@ export default function TalentProfileForm({
           <p className="text-xs text-slate-500 -mt-3 mb-5 font-medium">This information is securely stored and only visible to you and authorized agents.</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             <Field label={<>Phone <span className="text-red-400">*</span></>} error={validationErrors.phone}>
-              <input required name="phone" className={inputCls(validationErrors.phone)} type="tel" placeholder="(416) 555-0123" value={priv.phone || ''} onChange={e => { setPriv(p => ({ ...p, phone: e.target.value })); setIsDirty(true); }} />
+              <input required={!allowPartialSave} id="field-phone" name="phone" className={inputCls(validationErrors.phone)} type="tel" placeholder="(416) 555-0123" value={priv.phone || ''} onChange={e => { setPriv(p => ({ ...p, phone: e.target.value })); setIsDirty(true); }} />
             </Field>
             <Field label="Street Address">
               <input name="street_address" className={inputCls()} placeholder="123 Main Street" value={priv.street_address || ''} onChange={e => { setPriv(p => ({ ...p, street_address: e.target.value })); setIsDirty(true); }} />

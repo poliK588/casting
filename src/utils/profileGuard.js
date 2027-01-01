@@ -76,6 +76,11 @@ export const profileGuard = {
     payload.province = province;
     payload.location = location;
 
+    // Empty birth_date must be NULL for the database date column (never '').
+    if (typeof payload.birth_date === 'string' && payload.birth_date.trim() === '') {
+      payload.birth_date = null;
+    }
+
     // Ensure JSONB fields have correct types
     payload.social_links = (raw.social_links && typeof raw.social_links === 'object') ? raw.social_links : {};
     payload.media = Array.isArray(raw.media) ? raw.media : [];
@@ -137,8 +142,11 @@ export const profileGuard = {
   /**
    * 4. VALIDATION
    */
-  validate(profile) {
+  validate(profile, { allowPartial = false } = {}) {
     if (!profile?.auth_id) return { valid: false, error: 'MISSING_AUTH_ID' };
+    // Draft saves: only ownership is mandatory. Casting requirements are
+    // evaluated separately (castingEligibility.js) and never block saving.
+    if (allowPartial) return { valid: true };
     if (!profile.first_name || !profile.last_name) return { valid: false, error: 'NAME_REQUIRED' };
     if (!String(profile.gender ?? '').trim()) return { valid: false, error: 'GENDER_REQUIRED' };
     if (!String(profile.city ?? '').trim()) return { valid: false, error: 'CITY_REQUIRED' };

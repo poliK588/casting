@@ -42,7 +42,7 @@ const computeRollingAvailability = (rows, startDate, endDate) => {
 };
 
 export default function TalentDashboard() {
-  const { profile, completionUser, profileMediaCount, availabilityVersion = 0 } = useOutletContext();
+  const { profile, completionUser, profileMediaCount, castingReadiness, availabilityVersion = 0 } = useOutletContext();
   const [submissionsCount, setSubmissionsCount] = useState(0);
   const [invitationsCount, setInvitationsCount] = useState(0);
   const [todayKey, setTodayKey] = useState(() => formatLocalDate(new Date()));
@@ -149,7 +149,7 @@ export default function TalentDashboard() {
       </div>
 
       {/* ── Profile Completion Banner ── */}
-      {completionUser && <ProfileCompletionBanner user={completionUser} mediaCount={profileMediaCount} />}
+      {completionUser && <ProfileCompletionBanner user={completionUser} mediaCount={profileMediaCount} readiness={castingReadiness} />}
 
       {/* ── KPI Cards ── */}
       <div className="grid grid-cols-5 gap-3.5">

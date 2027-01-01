@@ -12,6 +12,7 @@ import { useAuth } from '../../context/AuthContext';
 import { AppContext } from '../../context/AppContext';
 import { supabase } from '../../services/supabaseClient';
 import { normalizeProfile } from '../../utils/profileAdapter';
+import { evaluateCastingEligibility } from '../../utils/castingEligibility';
 
 const formatLocalDate = (date) => {
   const y = date.getFullYear();
@@ -29,6 +30,8 @@ export default function DashboardLayout({ type }) {
   // ── State ──
   const [profile, setProfile] = useState(null);
   const [privateInfo, setPrivateInfo] = useState(null);
+  // 'loading' | 'ready' | 'error' — lets readiness distinguish "no private row" from "not loaded"
+  const [privateInfoStatus, setPrivateInfoStatus] = useState('loading');
   const [isProfileLoading, setIsProfileLoading] = useState(true);
   const [todayKey, setTodayKey] = useState(() => formatLocalDate(new Date()));
   const [todayAvailability, setTodayAvailability] = useState({ status: 'loading', value: null });
@@ -90,6 +93,7 @@ export default function DashboardLayout({ type }) {
         console.error('[DATA_INTEGRITY_FAIL] Private info fetch error:', privateRes.error);
       }
       setPrivateInfo(privateRes.data || null);
+      setPrivateInfoStatus(privateRes.error ? 'error' : 'ready');
 
     } catch (err) {
       console.error('[DATA_INTEGRITY_FAIL] Error loading profile data:', err);
@@ -170,6 +174,17 @@ export default function DashboardLayout({ type }) {
     ? { ...profile, heroImg: globalProfile ? (globalProfile.image_url || '') : profile.heroImg }
     : null;
 
+  // ── Casting readiness (7 mandatory requirements) from already-loaded data ──
+  // privateInfo: undefined = not loaded/failed (never shown as incomplete), null-row = {}.
+  // mediaItems come from AuthContext and are refreshed by every media handler.
+  const castingReadiness = isTalent
+    ? evaluateCastingEligibility({
+        profile: profile?._raw ? { ...profile._raw, id: profile.id } : null,
+        privateInfo: !isProfileLoading && privateInfoStatus === 'ready' ? (privateInfo ?? {}) : undefined,
+        mediaItems: Array.isArray(mediaItems) ? mediaItems : undefined,
+      })
+    : null;
+
   // ── Admin: 3-level layout ──
   if (isAdmin) {
     return (
@@ -238,7 +253,7 @@ export default function DashboardLayout({ type }) {
 
           {/* ── Zone C: Flexible Content Area (single scroll owner) ── */}
           <div className="flex-1 min-h-0 h-full overflow-y-auto scroll-area">
-            <Outlet context={{ profile, privateInfo, refreshProfile, completionUser, profileMediaCount, availabilityVersion }} />
+            <Outlet context={{ profile, privateInfo, refreshProfile, completionUser, profileMediaCount, availabilityVersion, castingReadiness }} />
           </div>
 
         </main>

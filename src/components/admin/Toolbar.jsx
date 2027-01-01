@@ -19,9 +19,15 @@ function formatResultCounter(loadedCount, totalCount) {
   return `Showing ${loadedCount} of ${totalCount} talents`;
 }
 
-export default function Toolbar() {
+export default function Toolbar({
+  canSelect = false,
+  selectionMode = false,
+  onEnterSelectionMode = null,
+  isBulkRunning = false,
+} = {}) {
   const { results, totalCount, refreshResults, isRefreshing, loading, isAppending, isSearchEngineReady } = useSearch();
-  const refreshDisabled = !isSearchEngineReady || loading || isAppending || isRefreshing;
+  const refreshDisabled = !isSearchEngineReady || loading || isAppending || isRefreshing || isBulkRunning;
+  const selectDisabled = !isSearchEngineReady || results.length === 0 || isBulkRunning;
   const { viewMode, setViewMode } = useContext(AppContext);
   const counterLabel = formatResultCounter(results.length, totalCount);
 
@@ -53,6 +59,18 @@ export default function Toolbar() {
         </button>
       </div>
       <div className="flex items-center gap-2">
+        {canSelect && !selectionMode && (
+          <button
+            type="button"
+            onClick={onEnterSelectionMode}
+            disabled={selectDisabled}
+            className="flex items-center gap-1.5 h-7 px-3 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Icon name="checkCircle" size={12} color="currentColor" />
+            Select
+          </button>
+        )}
+
         {/* View toggle */}
         <div className="flex items-center border border-slate-200 rounded-lg overflow-hidden">
           <button onClick={() => setViewMode('grid')}

@@ -1,6 +1,7 @@
 import React, { useContext, useState } from 'react';
 import { AppContext } from '../../context/AppContext';
 import { StatusBadge, UnionBadge, SkillTag } from '../shared/UIHelpers';
+import VerificationBadge from '../shared/StatusBadge';
 import Icon from '../shared/Icon';
 
 // Neutral, locally rendered person outline (no external requests).
@@ -14,7 +15,13 @@ function PersonOutline({ size, strokeWidth }) {
   );
 }
 
-export default function TalentCard({ talent: t }) {
+export default function TalentCard({
+  talent: t,
+  selectionMode = false,
+  selected = false,
+  onToggleSelect = null,
+  selectionDisabled = false,
+}) {
   const { shortlist, toggleShortlist, setTalentModal } = useContext(AppContext);
   const inShortlist = shortlist.has(t.id);
   const [failedSrc, setFailedSrc] = useState(null);
@@ -28,7 +35,13 @@ export default function TalentCard({ talent: t }) {
   const skills = t.skillNames || [];
 
   return (
-    <div className="talent-card bg-white rounded-2xl border border-slate-100 overflow-hidden shadow-sm hover:border-slate-200 flex flex-col cursor-default">
+    <div
+      className={`talent-card bg-white rounded-2xl border overflow-hidden shadow-sm flex flex-col cursor-default transition-colors ${
+        selectionMode && selected
+          ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+          : 'border-slate-100 hover:border-slate-200'
+      }`}
+    >
       {/* Headshot */}
       <div className="relative overflow-hidden group" style={{ aspectRatio: '3/4' }}>
         {showFallback ? (
@@ -55,11 +68,36 @@ export default function TalentCard({ talent: t }) {
         <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
 
         {/* Top badges */}
-        <div className="absolute top-2 left-2 right-2 flex items-start justify-between">
-          <StatusBadge status={t.status || 'available'} />
+        <div className="absolute top-2 left-2 right-2 flex items-start justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {selectionMode && (
+              <label
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-white/95 backdrop-blur-sm shadow-sm border border-slate-200/80 cursor-pointer flex-shrink-0"
+                title={selected ? `Deselect ${t.name}` : `Select ${t.name}`}
+              >
+                <input
+                  type="checkbox"
+                  className="custom-cb"
+                  checked={selected}
+                  disabled={selectionDisabled}
+                  onChange={(e) => {
+                    e.stopPropagation();
+                    onToggleSelect?.(t.id);
+                  }}
+                  aria-label={`Select ${t.name}`}
+                />
+              </label>
+            )}
+            <StatusBadge status={t.status || 'available'} />
+          </div>
           <button
-            onClick={() => toggleShortlist(t.id)}
-            className={`w-7 h-7 rounded-full backdrop-blur-sm flex items-center justify-center shadow-sm transition-all border ${inShortlist ? 'bg-accent text-white border-accent' : 'bg-white/90 text-slate-400 border-transparent hover:bg-white hover:text-accent'}`}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleShortlist(t.id);
+            }}
+            className={`w-7 h-7 rounded-full backdrop-blur-sm flex items-center justify-center shadow-sm transition-all border flex-shrink-0 ${inShortlist ? 'bg-accent text-white border-accent' : 'bg-white/90 text-slate-400 border-transparent hover:bg-white hover:text-accent'}`}
             title={inShortlist ? 'Remove from shortlist' : 'Add to shortlist'}
           >
             <Icon name="starFill" size={14} color="currentColor" />
@@ -83,7 +121,14 @@ export default function TalentCard({ talent: t }) {
       <div className="px-3 py-2.5 flex flex-col gap-1.5">
         <div className="flex items-start justify-between gap-1">
           <div className="min-w-0">
-            <p className="text-sm font-bold text-slate-800 truncate leading-tight">{t.name}</p>
+            <div className="flex items-center gap-1 min-w-0">
+              <p className="text-sm font-bold text-slate-800 truncate leading-tight">{t.name}</p>
+              {t.verification_status === 'verified' && (
+                <span className="flex-shrink-0">
+                  <VerificationBadge status="verified" type="verification" />
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-400 mt-0.5">
               {t.age ? `${t.age} yrs` : '—'} &bull; {t.city || '—'}
             </p>

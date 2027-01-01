@@ -1,7 +1,14 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { useSearch } from '../../context/SearchContext';
 import { supabase } from '../../services/supabaseClient';
+import { setTalentVerificationStatus } from '../../services/talentService';
+import {
+  VERIFICATION_STATUSES,
+  getKnownMissingEligibility,
+} from '../../utils/talentVerification';
+import VerificationConfirmDialog from '../admin/VerificationConfirmDialog';
 import { SkillTag } from '../shared/UIHelpers';
 import Icon from '../shared/Icon';
 import {
@@ -244,12 +251,17 @@ function MeasurementsPanel({ talent, height, weight, measurements, onRetry }) {
 
 // ── Dialog (mounted only while a talent is selected) ──
 function TalentDetailDialog({ talent, onClose }) {
-  const { shortlist, toggleShortlist } = useContext(AppContext);
+  const { shortlist, toggleShortlist, setTalentModal, showToast } = useContext(AppContext);
   const { profile: authProfile } = useAuth();
+  const { refreshResults, state: searchState } = useSearch();
   const isAuthorizedAdmin = authProfile?.role === 'admin';
 
   const [activeTab, setActiveTab] = useState('overview');
   const [previewPhoto, setPreviewPhoto] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null); // 'verified' | 'unverified' | null
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState(null);
+  const isVerifyingRef = useRef(false);
 
   // Per-tab lazy fetch state (cached per talent instance; reset on talent change via key)
   const [measurements, setMeasurements] = useState(IDLE_STATE);
@@ -641,11 +653,21 @@ function TalentDetailDialog({ talent, onClose }) {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (previewPhoto) setPreviewPhoto(null);
-        else onClose();
+        if (confirmAction) {
+          if (!isVerifyingRef.current) setConfirmAction(null);
+        } else if (previewPhoto) {
+          setPreviewPhoto(null);
+        } else {
+          onClose();
+        }
         return;
       }
       if (e.key !== 'Tab' || !panelRef.current) return;
+
+      if (confirmAction) {
+        // Let the confirmation dialog manage its own Tab focus.
+        return;
+      }
 
       if (previewPhoto) {
         // Keep focus within the lightbox close button while photo preview is open
@@ -673,7 +695,7 @@ function TalentDetailDialog({ talent, onClose }) {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onClose, previewPhoto]);
+  }, [onClose, previewPhoto, confirmAction]);
 
   // ── Derived display values ──
   const name = resolveName(talent);
@@ -702,6 +724,68 @@ function TalentDetailDialog({ talent, onClose }) {
   ].filter(Boolean);
 
   const inShortlist = shortlist.has(talent.id);
+  const isVerified = verificationKey === VERIFICATION_STATUSES.VERIFIED;
+  const knownEligibility = isVerified
+    ? { knownIncomplete: false, missingLabels: [], reason: null }
+    : getKnownMissingEligibility(talent, {
+        detailsData: detailsState.status === 'loaded' ? detailsState.data : null,
+        mediaData: mediaState.status === 'loaded' ? mediaState.data : undefined,
+        searchEligibilityFilter: searchState?.eligibility ?? null,
+      });
+
+  const handleConfirmVerification = async () => {
+    if (!confirmAction || isVerifyingRef.current || !talent?.id) return;
+    const targetStatus = confirmAction;
+    isVerifyingRef.current = true;
+    setIsVerifying(true);
+    setVerifyError(null);
+
+    try {
+      const result = await setTalentVerificationStatus(talent.id, targetStatus);
+      setConfirmAction(null);
+
+      // Update currently open modal immediately.
+      setTalentModal((prev) =>
+        prev && prev.id === talent.id
+          ? { ...prev, verification_status: result.verification_status }
+          : prev
+      );
+
+      // Refresh search results; never confuse a refresh error with verification failure.
+      let refreshFailed = false;
+      try {
+        const refreshed = await refreshResults();
+        if (refreshed === false) refreshFailed = true;
+      } catch {
+        refreshFailed = true;
+      }
+
+      const verb = result.verification_status === VERIFICATION_STATUSES.VERIFIED ? 'verified' : 'unverified';
+      if (refreshFailed) {
+        showToast?.(
+          `Talent marked as ${verb}, but search results could not be refreshed. Please refresh manually.`,
+          'warning'
+        );
+      } else if (result.changed) {
+        showToast?.(
+          result.verification_status === VERIFICATION_STATUSES.VERIFIED
+            ? 'Talent verified successfully.'
+            : 'Talent verification revoked.',
+          'success'
+        );
+      } else {
+        showToast?.(`Talent is already ${verb}.`, 'success');
+      }
+    } catch (err) {
+      setConfirmAction(null);
+      const message = err?.message || 'Unable to update verification status.';
+      setVerifyError(message);
+      showToast?.(message, 'error');
+    } finally {
+      isVerifyingRef.current = false;
+      setIsVerifying(false);
+    }
+  };
 
   // Close only when a click both starts and ends on the backdrop
   const handleBackdropMouseDown = (e) => {
@@ -749,7 +833,7 @@ function TalentDetailDialog({ talent, onClose }) {
               initials={initials}
             />
 
-            {/* Working action button below portrait gallery */}
+            {/* Working action buttons below portrait gallery */}
             <button
               type="button"
               onClick={() => toggleShortlist(talent.id)}
@@ -763,6 +847,68 @@ function TalentDetailDialog({ talent, onClose }) {
               <Icon name="starFill" size={15} color="currentColor" />
               {inShortlist ? 'Shortlisted' : 'Shortlist'}
             </button>
+
+            {isAuthorizedAdmin && (
+              <div className="flex flex-col gap-1.5">
+                {isVerified ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyError(null);
+                      setConfirmAction(VERIFICATION_STATUSES.UNVERIFIED);
+                    }}
+                    disabled={isVerifying}
+                    className="w-full h-9 px-3.5 flex items-center justify-center gap-2 rounded-xl text-xs font-bold border border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  >
+                    {isVerifying ? (
+                      <svg className="animate-spin h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                      </svg>
+                    ) : (
+                      <Icon name="shield" size={14} color="currentColor" />
+                    )}
+                    {isVerifying ? 'Revoking…' : 'Revoke Verification'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyError(null);
+                      setConfirmAction(VERIFICATION_STATUSES.VERIFIED);
+                    }}
+                    disabled={isVerifying || knownEligibility.knownIncomplete}
+                    title={knownEligibility.reason || 'Verify this talent profile'}
+                    className="w-full h-9 px-3.5 flex items-center justify-center gap-2 rounded-xl text-xs font-bold border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    {isVerifying ? (
+                      <svg className="animate-spin h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                      </svg>
+                    ) : (
+                      <Icon name="shield" size={14} color="currentColor" />
+                    )}
+                    {isVerifying ? 'Verifying…' : 'Verify Talent'}
+                  </button>
+                )}
+
+                {!isVerified && knownEligibility.knownIncomplete && knownEligibility.reason && (
+                  <p className="text-[11px] text-slate-500 leading-snug px-1">
+                    {knownEligibility.reason}
+                  </p>
+                )}
+
+                {verifyError && (
+                  <p
+                    role="alert"
+                    className="text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 leading-snug"
+                  >
+                    {verifyError}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* ── Right column: header + tabs + independently scrollable details ── */}
@@ -914,6 +1060,32 @@ function TalentDetailDialog({ talent, onClose }) {
 
       {/* Full-size photo preview lightbox (reused by Media and Vehicle tabs) */}
       <PhotoPreviewLightbox photo={previewPhoto} onClose={() => setPreviewPhoto(null)} />
+
+      {/* Individual verification / revocation confirmation dialog */}
+      <VerificationConfirmDialog
+        open={Boolean(confirmAction)}
+        title={
+          confirmAction === VERIFICATION_STATUSES.VERIFIED
+            ? 'Verify Talent'
+            : 'Revoke Verification'
+        }
+        message={
+          confirmAction === VERIFICATION_STATUSES.VERIFIED
+            ? `Mark ${name.text} as a verified talent?`
+            : `Revoke verification for ${name.text}? Their profile will return to unverified status.`
+        }
+        confirmLabel={
+          confirmAction === VERIFICATION_STATUSES.VERIFIED
+            ? (isVerifying ? 'Verifying…' : 'Verify Talent')
+            : (isVerifying ? 'Revoking…' : 'Revoke Verification')
+        }
+        confirmTone={confirmAction === VERIFICATION_STATUSES.UNVERIFIED ? 'danger' : 'primary'}
+        busy={isVerifying}
+        onConfirm={handleConfirmVerification}
+        onCancel={() => {
+          if (!isVerifyingRef.current) setConfirmAction(null);
+        }}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useContext, useState } from 'react';
 import { AppContext } from '../../context/AppContext';
 import { useSearch } from '../../context/SearchContext';
 import { SkillTag } from '../shared/UIHelpers';
+import VerificationBadge from '../shared/StatusBadge';
 import TalentCard from './TalentCard';
 import Icon from '../shared/Icon';
 
@@ -16,7 +17,13 @@ function PersonOutline({ size, strokeWidth }) {
   );
 }
 
-function TalentListRow({ talent: t }) {
+function TalentListRow({
+  talent: t,
+  selectionMode = false,
+  selected = false,
+  onToggleSelect = null,
+  selectionDisabled = false,
+}) {
   const { shortlist, toggleShortlist, setTalentModal } = useContext(AppContext);
   const inShortlist = shortlist.has(t.id);
   const [failedSrc, setFailedSrc] = useState(null);
@@ -27,7 +34,32 @@ function TalentListRow({ talent: t }) {
   const showFallback = !imgSrc || failedSrc === imgSrc;
 
   return (
-    <div className="talent-card bg-white rounded-xl border border-slate-100 shadow-sm hover:border-slate-200 flex items-center gap-4 px-4 py-3">
+    <div
+      className={`talent-card bg-white rounded-xl border shadow-sm flex items-center gap-4 px-4 py-3 transition-colors ${
+        selectionMode && selected
+          ? 'border-indigo-500 ring-1 ring-indigo-500/20 bg-indigo-50/20'
+          : 'border-slate-100 hover:border-slate-200'
+      }`}
+    >
+      {selectionMode && (
+        <label
+          onClick={(e) => e.stopPropagation()}
+          className="inline-flex items-center justify-center flex-shrink-0 cursor-pointer"
+          title={selected ? `Deselect ${t.name}` : `Select ${t.name}`}
+        >
+          <input
+            type="checkbox"
+            className="custom-cb"
+            checked={selected}
+            disabled={selectionDisabled}
+            onChange={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(t.id);
+            }}
+            aria-label={`Select ${t.name}`}
+          />
+        </label>
+      )}
       {showFallback ? (
         <div
           role="img"
@@ -48,7 +80,14 @@ function TalentListRow({ talent: t }) {
       )}
       <div className="flex-1 min-w-0 grid items-center gap-4" style={{ gridTemplateColumns: '1.5fr 1.5fr 1fr 1fr' }}>
         <div className="min-w-0">
-          <p className="text-sm font-bold text-slate-800 truncate">{t.name}</p>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <p className="text-sm font-bold text-slate-800 truncate">{t.name}</p>
+            {t.verification_status === 'verified' && (
+              <span className="flex-shrink-0">
+                <VerificationBadge status="verified" type="verification" />
+              </span>
+            )}
+          </div>
           <p className="text-[11px] text-slate-400">{t.age} yrs &bull; {t.city || '—'}</p>
         </div>
         <div className="flex flex-wrap gap-1">
@@ -190,7 +229,12 @@ const REF_RESOURCES = [
   { key: 'userSkills', label: 'Skill data' },
 ];
 
-export default function TalentGrid() {
+export default function TalentGrid({
+  selectionMode = false,
+  isSelected = null,
+  onToggleSelect = null,
+  selectionDisabled = false,
+} = {}) {
   const {
     results,
     loading,
@@ -367,7 +411,16 @@ export default function TalentGrid() {
           <StaleResultsWarning error={error} onRetry={retrySearch} loading={loading} />
         )}
         <div className="flex flex-col gap-2 p-5">
-          {results.map(t => <TalentListRow key={t.id} talent={t} />)}
+          {results.map(t => (
+            <TalentListRow
+              key={t.id}
+              talent={t}
+              selectionMode={selectionMode}
+              selected={selectionMode && Boolean(isSelected?.(t.id))}
+              onToggleSelect={onToggleSelect}
+              selectionDisabled={selectionDisabled}
+            />
+          ))}
           {paginationFooter}
         </div>
       </div>
@@ -382,7 +435,16 @@ export default function TalentGrid() {
         <StaleResultsWarning error={error} onRetry={retrySearch} loading={loading} />
       )}
       <div className="p-5 grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))' }}>
-        {results.map(t => <TalentCard key={t.id} talent={t} />)}
+        {results.map(t => (
+          <TalentCard
+            key={t.id}
+            talent={t}
+            selectionMode={selectionMode}
+            selected={selectionMode && Boolean(isSelected?.(t.id))}
+            onToggleSelect={onToggleSelect}
+            selectionDisabled={selectionDisabled}
+          />
+        ))}
       </div>
       {paginationFooter}
     </div>

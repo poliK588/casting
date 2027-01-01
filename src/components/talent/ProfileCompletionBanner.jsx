@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { CASTING_REQUIREMENTS } from '../../utils/castingEligibility';
 
 const toFiniteNumber = (val) => {
   if (val == null || typeof val === 'boolean') return null;
@@ -53,13 +54,31 @@ const FIELD_IDS = {
   union:     'field-union_status',
 };
 
-export default function ProfileCompletionBanner({ user, mediaCount = 0 }) {
+export default function ProfileCompletionBanner({ user, mediaCount = 0, readiness = null, onSaveRequest = null }) {
   if (!user) return null;
 
   const checks = buildChecks(user, mediaCount);
   const percent = checks.reduce((sum, c) => sum + (c.pass ? c.weight : 0), 0);
 
-  if (percent === 100) return null;
+  // Casting readiness (mandatory requirements) is independent of Profile Strength.
+  // 'unknown' / missing readiness (data still loading) never shows a false warning.
+  const readinessKnown = readiness?.status === 'ready' || readiness?.status === 'not_ready';
+  const notReady = readiness?.status === 'not_ready';
+  const isReady = readiness?.status === 'ready';
+
+  // Compact green status: eligible and fully complete.
+  if (isReady && percent === 100) {
+    return (
+      <div className="sticky top-0 z-40 glass-panel !rounded-[14px] px-6 py-3 flex items-center gap-2.5" role="status">
+        <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+        <span className="text-xs font-bold tracking-widest uppercase text-emerald-400">Ready for Casting</span>
+        <span className="text-xs text-white/40">Your profile meets all mandatory casting requirements.</span>
+      </div>
+    );
+  }
+
+  // Legacy behaviour while readiness is unknown: hide at 100%.
+  if (!readinessKnown && percent === 100) return null;
 
   const tier =
     percent >= 80 ? { label: 'EXCELLENT',  color: 'text-emerald-400', bar: 'bg-emerald-500' } :
@@ -67,15 +86,32 @@ export default function ProfileCompletionBanner({ user, mediaCount = 0 }) {
     percent >= 40 ? { label: 'FAIR',       color: 'text-amber-400',   bar: 'bg-amber-500'   } :
                     { label: 'INCOMPLETE', color: 'text-red-400',     bar: 'bg-red-500'     };
 
-  const message =
+  const strengthMessage =
     percent >= 80 ? 'Your profile is great. Add more details to stand out even more.' :
-    percent >= 60 ? 'Good progress. A few more details will make you more visible to agents.' :
-    percent >= 40 ? 'Keep going. Complete your profile to get noticed by casting directors.' :
-                    'Your profile needs attention. Complete it to appear in search results.';
+    percent >= 60 ? 'Good progress. A few more details will strengthen your profile.' :
+    percent >= 40 ? 'Keep going. A more complete profile helps you stand out.' :
+                    'Your profile needs attention. Add more details to strengthen it.';
 
+  // Mandatory requirements take priority over optional improvement suggestions.
+  // Live-editing states (Profile page only):
+  //  draft_complete  — saved profile still incomplete, unsaved draft satisfies everything
+  //  unsaved_missing — saved profile eligible, unsaved draft removed a mandatory item
+  const draftComplete = notReady && readiness.draftState === 'draft_complete';
+  const unsavedMissing = notReady && readiness.draftState === 'unsaved_missing';
+  const mandatory = notReady && !draftComplete ? CASTING_REQUIREMENTS[readiness.firstMissing] : null;
   const firstMissing = checks.find(c => !c.pass);
-  const ctaLabel = firstMissing ? (CTA_LABELS[firstMissing.key] || 'Finish your profile') : null;
-  const targetId = firstMissing ? FIELD_IDS[firstMissing.key] : null;
+
+  const message = draftComplete
+    ? 'All required fields completed. Save your profile to apply changes.'
+    : (mandatory ? mandatory.message : strengthMessage);
+  const ctaLabel = draftComplete
+    ? (onSaveRequest ? 'Save Profile' : null)
+    : mandatory
+    ? mandatory.cta
+    : (firstMissing ? (CTA_LABELS[firstMissing.key] || 'Finish your profile') : null);
+  const targetId = draftComplete ? null : mandatory
+    ? mandatory.fieldId
+    : (firstMissing ? FIELD_IDS[firstMissing.key] : null);
 
   const handleCtaClick = (e) => {
     if (!targetId) return;
@@ -90,6 +126,26 @@ export default function ProfileCompletionBanner({ user, mediaCount = 0 }) {
 
   return (
     <div className="sticky top-0 z-40 glass-panel !rounded-[14px] px-6 py-3 flex flex-col gap-2.5">
+
+      {/* Casting readiness status (mandatory requirements) */}
+      {notReady && (
+        <div className="flex items-center gap-2.5" role="status">
+          <span className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
+          <span className="text-xs font-bold tracking-widest uppercase text-amber-400">{unsavedMissing ? 'Unsaved Changes' : 'Not Ready for Casting'}</span>
+          <span className="text-xs text-white/40">
+            {draftComplete
+              ? 'Not saved yet'
+              : `${readiness.missing.length} mandatory item${readiness.missing.length === 1 ? '' : 's'} missing`}
+          </span>
+        </div>
+      )}
+      {isReady && (
+        <div className="flex items-center gap-2.5" role="status">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+          <span className="text-xs font-bold tracking-widest uppercase text-emerald-400">Ready for Casting</span>
+          <span className="text-xs text-white/40">Your profile meets all mandatory casting requirements.</span>
+        </div>
+      )}
 
       {/* Row 1: label + percent */}
       <div className="flex items-center justify-between">
@@ -112,10 +168,20 @@ export default function ProfileCompletionBanner({ user, mediaCount = 0 }) {
 
       {/* Row 3: message + CTA */}
       <div className="flex items-center justify-between gap-6">
-        <p className="text-xs text-white/40 leading-relaxed">{message}</p>
-        {ctaLabel && (
+        <p className="text-xs text-white/40 leading-relaxed">{isReady ? strengthMessage : message}</p>
+        {ctaLabel && draftComplete && (
+          <button
+            type="button"
+            onClick={onSaveRequest}
+            className="flex-shrink-0 text-xs font-bold text-indigo-400 hover:text-indigo-300 transition-colors whitespace-nowrap hover:underline"
+          >
+            {ctaLabel} →
+          </button>
+        )}
+        {ctaLabel && !draftComplete && (
           <Link
             to="/talent/profile"
+            state={{ scrollTo: targetId }}
             onClick={handleCtaClick}
             className="flex-shrink-0 text-xs font-bold text-indigo-400 hover:text-indigo-300 transition-colors whitespace-nowrap hover:underline"
           >

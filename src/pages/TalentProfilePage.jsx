@@ -1,9 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useContext, useCallback, useMemo } from 'react';
+import { useOutletContext, useLocation } from 'react-router-dom';
 import TalentProfileForm from '../components/forms/TalentProfileForm';
 import ProfileCompletionBanner from '../components/talent/ProfileCompletionBanner';
 import { supabase } from '../services/supabaseClient';
 import { profileGuard } from '../utils/profileGuard';
+import { evaluateCastingEligibility, formatSaveMessage } from '../utils/castingEligibility';
+import { buildDraftFeedback } from '../utils/profileDraft';
+import { useAuth } from '../context/AuthContext';
+import { AppContext } from '../context/AppContext';
+
+const PRIVATE_FIELDS = ['phone', 'street_address', 'unit_number', 'postal_code'];
+const pickPrivate = (p) => PRIVATE_FIELDS.reduce((acc, k) => ({ ...acc, [k]: p?.[k] ?? null }), {});
+const samePrivate = (a, b) => PRIVATE_FIELDS.every((k) => (a?.[k] ?? null) === (b?.[k] ?? null));
 
 const areUuidSetsEqual = (a, b) => {
   if (!Array.isArray(a) || !Array.isArray(b)) return false;
@@ -17,7 +25,8 @@ const areUuidSetsEqual = (a, b) => {
 };
 
 export default function TalentProfilePage() {
-  const { completionUser, profileMediaCount, refreshProfile } = useOutletContext();
+  const { completionUser, profileMediaCount, castingReadiness, refreshProfile } = useOutletContext();
+  const location = useLocation();
   const [formData, setFormData] = useState(null);
   const [privateData, setPrivateData] = useState(null);
   const [skillOptions, setSkillOptions] = useState([]);
@@ -27,6 +36,18 @@ export default function TalentProfilePage() {
   const [langsLoadError, setLangsLoadError] = useState('');
   const savedSkillsRef = useRef(null);
   const savedLangsRef = useRef(null);
+  // true only when the profile (and its joined private info) loaded without error
+  const profileLoadedRef = useRef(false);
+  // last persisted private values (normalized) — used to skip unchanged writes
+  const savedPrivRef = useRef(null);
+  const { mediaItems } = useAuth();
+  // Unsaved form state (live feedback only; never persisted, never shared with other pages)
+  const [draft, setDraft] = useState(null);
+  const handleDraftChange = useCallback((d) => setDraft(d), []);
+  const requestSave = useCallback(() => {
+    document.getElementById('talent-form')?.requestSubmit?.();
+  }, []);
+  const { showToast } = useContext(AppContext);
   const skillsDictReadyRef = useRef(false);
   const langsDictReadyRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -73,6 +94,8 @@ export default function TalentProfilePage() {
 
           savedSkillsRef.current = skills;
           savedLangsRef.current = languages;
+          profileLoadedRef.current = true;
+          savedPrivRef.current = pickPrivate(profileGuard.normalizePrivate(priv, user.id));
 
           // Full spread — everything from DB + flattened priv + relations
           setFormData({ ...data, ...priv, skills, languages, ethnicity });
@@ -81,6 +104,8 @@ export default function TalentProfilePage() {
           if (!error) {
             savedSkillsRef.current = [];
             savedLangsRef.current = [];
+            profileLoadedRef.current = true;
+            savedPrivRef.current = pickPrivate(null);
           }
           setFormData({});
           setPrivateData({});
@@ -124,6 +149,20 @@ export default function TalentProfilePage() {
     loadData();
   }, []);
 
+  // ── Scroll to a field requested by a banner CTA clicked on another page ──
+  useEffect(() => {
+    const target = location.state?.scrollTo;
+    if (!target || isLoading) return undefined;
+    const timer = setTimeout(() => {
+      const el = document.getElementById(target);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const focusable = el.matches('input,select,textarea') ? el : el.querySelector('input,select,textarea');
+      if (focusable) focusable.focus();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [isLoading, location.state]);
+
   // ── Load talent vehicles ──
   const refreshVehicles = async () => {
     if (!formData?.id) {
@@ -149,6 +188,14 @@ export default function TalentProfilePage() {
     refreshVehicles();
   }, [formData?.id]);
 
+  const feedback = useMemo(() => buildDraftFeedback({
+    draft,
+    completionUser,
+    mediaItems,
+    profileId: formData?.id,
+    fallbackReadiness: castingReadiness,
+  }), [draft, completionUser, mediaItems, formData?.id, castingReadiness]);
+
   // ── Save Logic ──
   const handleSave = async (formPayload, privPayload) => {
     setIsSubmitting(true);
@@ -158,17 +205,20 @@ export default function TalentProfilePage() {
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       if (authError || !user) throw new Error('Not authenticated. Please log in again.');
 
+      // Never save over data that failed to load (public or private).
+      if (!profileLoadedRef.current) {
+        throw new Error('Your profile could not be loaded. Please refresh the page before saving.');
+      }
+
       // 1. Normalize public profile data (v3.0 — strict types, dynamic pass-through)
       const normalizedPub = profileGuard.normalize(formPayload, user.id);
 
-      // 2. Normalize private data — fallback to formPayload if privPayload is empty
-      const privSource = (privPayload && Object.values(privPayload).some(v => v))
-        ? privPayload
-        : formPayload;
-      const privData = profileGuard.normalizePrivate(privSource, user.id);
+      // 2. Normalize private data from the form's private state only.
+      //    Empty values are intentional clears and are persisted.
+      const privData = privPayload ? profileGuard.normalizePrivate(privPayload, user.id) : null;
 
       // 3. Validate
-      const validation = profileGuard.validate(normalizedPub);
+      const validation = profileGuard.validate(normalizedPub, { allowPartial: true });
       if (!validation.valid) {
         let errMsg = 'Invalid profile data.';
         if (validation.error === 'NAME_REQUIRED') errMsg = 'Both First Name and Last Name are required.';
@@ -200,9 +250,12 @@ export default function TalentProfilePage() {
         throw new Error(pubError?.message || 'Supabase error updating profile.');
       }
 
-      // 7. Upsert private info
-      const privRes = await supabase.from('profile_private_info').upsert(privData, { onConflict: 'auth_id' });
-      if (privRes.error) throw new Error(privRes.error.message || 'Supabase error updating private info.');
+      // 7. Upsert private info — only when it actually changed
+      if (privData && !samePrivate(pickPrivate(privData), savedPrivRef.current)) {
+        const privRes = await supabase.from('profile_private_info').upsert(privData, { onConflict: 'auth_id' });
+        if (privRes.error) throw new Error(privRes.error.message || 'Supabase error updating private info.');
+        savedPrivRef.current = pickPrivate(privData);
+      }
 
       // 8–9. ATOMIC SYNC SKILLS & LANGUAGES via transactional RPC
       const skillsCanSync =
@@ -253,6 +306,14 @@ export default function TalentProfilePage() {
       // ── Refresh Layout ──
       if (refreshProfile) refreshProfile();
 
+      // ── Success feedback (only reached when every persistence step succeeded) ──
+      const readiness = evaluateCastingEligibility({
+        profile,
+        privateInfo: savedPrivRef.current ? { phone: savedPrivRef.current.phone } : undefined,
+        mediaItems,
+      });
+      showToast?.(formatSaveMessage(readiness), 'success');
+
     } catch (err) {
       console.error('[SAVE_FAILED]', err);
       setErrorMsg(err.message || 'Failed to save profile. Please try again.');
@@ -283,7 +344,7 @@ export default function TalentProfilePage() {
 
       {/* ── Profile Completion Banner ── */}
       {completionUser && (
-        <ProfileCompletionBanner user={completionUser} mediaCount={profileMediaCount} />
+        <ProfileCompletionBanner user={feedback.user} mediaCount={profileMediaCount} readiness={feedback.readiness} onSaveRequest={requestSave} />
       )}
 
       {/* ── Dictionary Load Errors ── */}
@@ -306,6 +367,8 @@ export default function TalentProfilePage() {
         isSubmitting={isSubmitting}
         errorMsg={errorMsg}
         hideCancel={true}
+        allowPartialSave
+        onDraftChange={handleDraftChange}
       />
     </div>
   );
